@@ -24,6 +24,14 @@ public static class Reverter
 
         report.AddRange(NatManager.Revert(s));
         report.AddRange(ChannelPin.Revert(s));
+        foreach (var name in DongleGuard.RestoreProfiles(s.Revert.DongleProfilesMadeManual)) report.Add(Loc.T("guard.profileAutoRestored", name));
+        s.Revert.DongleProfilesMadeManual.Clear();
+        if (s.Revert.UsbModeLockedFor.Length > 0)
+        {
+            var err = UsbModeControl.Set(s.Revert.UsbModeLockedFor, UsbModeControl.Driver);
+            report.Add(err == null ? Loc.T("usb.modeUnlocked") : Loc.T("usb.modeUnlockFailed", err));
+            if (err == null) s.Revert.UsbModeLockedFor = "";
+        }
 
         foreach (var name in s.Revert.DisabledAdapters.ToList())
         {

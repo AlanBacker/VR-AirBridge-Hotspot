@@ -26,17 +26,41 @@ public sealed record HotspotSnapshot(
 public sealed class HotspotException : Exception
 {
     public HotspotException(string message, Exception? inner = null) : base(message, inner) { }
+
+    /// <summary>What StartTethering answered, when that is why this was thrown.</summary>
+    public TetheringOperationStatus? Status { get; init; }
+    /// <summary>The start reported success, but the hotspot was off again within seconds.</summary>
+    public bool WentOff { get; init; }
+    /// <summary>The D-Link disappeared (reset itself) while starting; nothing is wrong with the hotspot settings.</summary>
+    public bool DongleLost { get; init; }
+    /// <summary>The direct access point could not start because the Wi-Fi service has no adapter ready for it right now.</summary>
+    public bool NotReady { get; init; }
+    /// <summary>StartTethering answered "Wi-Fi radio off": also what it says while the adapter is not ready yet.</summary>
+    public bool RadioOff => Status == TetheringOperationStatus.WiFiDeviceOff || NotReady;
 }
 
 /// <summary>
 /// 通过 Windows 自带“移动热点”的 WinRT API（NetworkOperatorTetheringManager）控制热点。
 /// 不需要管理员权限。热点由 Windows 开在 Wi-Fi Direct 虚拟网卡上（我们只用 D-Link）。
+/// 第二个引擎 <see cref="DirectAp"/>（直连）不经过 Windows 的连接共享，自己向 Wi-Fi 服务要热点；用哪个由 <see cref="Engine"/> 决定。
 /// </summary>
 public sealed class HotspotController
 {
     public sealed record Context(NetworkOperatorTetheringManager Manager, ConnectionProfile Profile, string UplinkName, string? UplinkAdapterId);
 
     private static readonly TimeSpan OpTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DirectTimeout = TimeSpan.FromSeconds(30);
+    private const double DirectGraceSeconds = 6;
+
+    /// <summary>The second engine: an access point that does not need Windows' connection sharing.</summary>
+    public DirectAp Direct { get; } = new();
+    /// <summary>Which engine the next start uses (the watchdog sets it before every start).</summary>
+    public HotspotEngine Engine { get; set; } = HotspotEngine.Windows;
+    /// <summary>The direct access point is what runs right now.</summary>
+    public bool DirectActive => Direct.IsRunning;
+    /// <summary>Test builds only: a name and passphrase used for the direct access point instead of the settings (never saved).</summary>
+    public (string Ssid, string Passphrase)? DirectOverride { get; set; }
+    private DateTime? _directDownSince;
 
     /// <summary>实验功能“钉住信道”（可为 null = 不支持）。由看门狗设置。</summary>
     public ChannelPin? Pin { get; set; }
@@ -234,6 +258,62 @@ public sealed class HotspotController
         catch { return null; }
     }
 
+    /// <summary>
+    /// An earlier run of the app ended without stopping its direct access point (it crashed or was killed): Windows
+    /// leaves such a network on the air. It is taken down here, unless Windows' own hotspot is on (the reset would end
+    /// that one too; a start of the direct access point does the same reset anyway). Returns whether anything was removed.
+    /// </summary>
+    public bool ClearLeftoverDirect()
+    {
+        if (!Direct.LeftBehind || !DirectAp.Available) return false;
+        // the PC was restarted since: nothing can be left, and the reset below would only disturb other Wi-Fi Direct uses
+        var boot = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        if (!DirectAp.CanStillBeOn(Direct.LeftBehindSinceUtc, boot)) { Direct.ForgetLeftBehind(); return false; }
+        if (IsOnQuiet()) return false;   // Windows' hotspot runs: nothing of ours can be on the air beside it
+        string? mac;
+        lock (_uplinkLock) mac = _dongleMac;
+        bool there = NetworkInfo.FindGoAdapter(mac) != null;
+        bool ok = Direct.ClearLeftBehind();   // also forgets the note
+        if (there) Logger.Write(ok ? LogLevel.Ok : LogLevel.Warn, Loc.T(ok ? "direct.leftoverCleared" : "direct.leftoverNotCleared"));
+        return there && ok;
+    }
+
+    private DirectApConfig DirectConfig(AppSettings s)
+    {
+        var o = DirectOverride;
+        return DirectApFormat.FromSettings(o?.Ssid ?? s.Ssid, o?.Passphrase ?? s.Password, s.Band, s.Channel.Direct);
+    }
+
+    /// <summary>
+    /// The direct access point is on the air: started here, and a Wi-Fi Direct adapter is up. A few seconds are allowed
+    /// after a start and for a short dip. When the adapter stays down (the D-Link reset itself, Windows ended the group)
+    /// the handle is given back, so that the state reads "off" and the watchdog starts the hotspot again.
+    /// </summary>
+    private bool DirectAlive()
+    {
+        if (!Direct.IsRunning) return false;
+        string? mac;
+        lock (_uplinkLock) mac = _dongleMac;
+        var now = DateTime.UtcNow;
+        if (NetworkInfo.FindGoAdapter(mac) != null) { _directDownSince = null; return true; }
+        if (Direct.StartedUtc is DateTime t && (now - t).TotalSeconds < DirectGraceSeconds) return true;
+        _directDownSince ??= now;
+        if ((now - _directDownSince.Value).TotalSeconds < DirectGraceSeconds) return true;
+        _directDownSince = null;
+        Logger.Warn(Loc.T("direct.wentAway"));
+        Direct.Stop();
+        return false;
+    }
+
+    private HotspotSnapshot DirectSnapshot()
+    {
+        var c = Direct.Config;
+        string? upName = null, upId = null;
+        try { var ctx = GetContext(); upName = ctx.UplinkName; upId = ctx.UplinkAdapterId; } catch { }   // no uplink is fine here
+        return new HotspotSnapshot(HotspotState.On, c?.Ssid, c == null ? null : DirectApFormat.BandText(c.Band), c == null ? null : DirectApFormat.AuthText(c),
+            upName, upId, 0, 8, Array.Empty<TetheringClientInfo>(), null, null);
+    }
+
     /// <summary>读取 Windows 移动热点当前保存的热点名和密码（读不到返回 null）。</summary>
     public (string Ssid, string Passphrase)? TryReadCurrentConfig()
     {
@@ -247,10 +327,14 @@ public sealed class HotspotController
 
     public HotspotSnapshot GetSnapshot()
     {
+        if (DirectAlive()) return DirectSnapshot();
         Context ctx;
         try { ctx = GetContext(); }
         catch (HotspotException ex)
         {
+            // the direct access point needs no network connection to share: no uplink is simply "off" for it
+            if (Engine == HotspotEngine.Direct)
+                return new HotspotSnapshot(HotspotState.Off, null, null, null, null, null, 0, 0, Array.Empty<TetheringClientInfo>(), null, null);
             return new HotspotSnapshot(HotspotState.NoUplink, null, null, null, null, null, 0, 0, Array.Empty<TetheringClientInfo>(), null, ex.Message);
         }
         catch (Exception ex)
@@ -298,6 +382,15 @@ public sealed class HotspotController
     /// <summary>把配置（SSID/密码/频段/加密）写入 Windows 热点。返回是否有改动。热点正在运行且有改动时会先关掉。</summary>
     public async Task<bool> ApplyConfigAsync(AppSettings s, CancellationToken ct = default)
     {
+        if (Direct.IsRunning)
+        {
+            // the direct access point takes its settings at the start: changed = stop it, the caller starts it again
+            if (DirectConfig(s) == _directWanted) return false;
+            Logger.Info(Loc.T("hotspot.stoppingRunningHotspotApplyNew"));
+            await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
+            return true;
+        }
+        if (Engine == HotspotEngine.Direct) return false;   // nothing runs; Windows' own hotspot is brought up to date when it is used again
         var ctx = GetContext();
         var mgr = ctx.Manager;
         var cur = mgr.GetCurrentAccessPointConfiguration();
@@ -362,16 +455,32 @@ public sealed class HotspotController
 
     public async Task StartAsync(AppSettings s, CancellationToken ct = default)
     {
+        if (Engine == HotspotEngine.Direct)
+        {
+            await StartDirectAsync(s, ct);
+            return;
+        }
+        if (Direct.IsRunning)
+        {
+            Logger.Info(Loc.T("direct.switchingToWindows"));
+            await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
+        }
         if (!IsOnQuiet()) ResetUplink();   // 要新开热点：按当前网络重新挑上行
         bool pinned = false;
         if (Pin != null && !IsOnQuiet())
+        {
             pinned = await Pin.BeforeStartAsync(s, ct);
+            // Joining a 5 GHz network makes the Realtek USB mode switch service re-enumerate the D-Link a few seconds later
+            // on some PCs. Starting the hotspot on an adapter that is about to vanish fails in confusing ways: watch it first.
+            if (pinned && Pin.ConnectedJustNow && !await Pin.SurvivesAsync(ct)) PinLostDongle();
+        }
         try
         {
             await StartCoreAsync(s, ct);
         }
         catch (Exception ex) when (pinned && ex is not OperationCanceledException)
         {
+            if (!Pin!.DonglePresent) PinLostDongle();
             // 钉住状态下没开起来：断开 D-Link 的连接，不钉住再开一次
             Logger.Warn(Loc.T("hotspot.hotspotFailedStartWhilePinning") + ex.Message);
             Pin!.Release(Loc.T("hotspot.hotspotFailedStart"));
@@ -380,8 +489,92 @@ public sealed class HotspotController
         }
     }
 
+    private DirectApConfig? _directWanted;
+
+    /// <summary>
+    /// Starts the access point through the Wi-Fi service itself. Windows' own hotspot is stopped first (both cannot hold
+    /// the adapter), channel pinning is not used (the channel is part of the start), and a fixed channel that is refused
+    /// falls back to the driver's choice.
+    /// </summary>
+    private async Task StartDirectAsync(AppSettings s, CancellationToken ct)
+    {
+        if (!DirectAp.Available) throw new HotspotException(Loc.T("direct.unavailable"));
+        var cfg = DirectConfig(s);
+        if (DirectAlive())
+        {
+            if (cfg == _directWanted) { Logger.Info(Loc.T("hotspot.hotspotAlreadyRunning")); return; }
+            await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
+        }
+        try
+        {
+            var mgr = GetContext().Manager;
+            if (mgr.TetheringOperationalState == TetheringOperationalState.On)
+            {
+                Logger.Info(Loc.T("direct.stoppingWindowsHotspot"));
+                await mgr.StopTetheringAsync().AsTask(ct).WaitAsync(OpTimeout, ct);
+                await Task.Delay(1500, ct);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { }   // no uplink: Windows' hotspot cannot be on either
+        if (Pin?.Active == true) Pin.Release(Loc.T("direct.pinNotUsed"));
+        ResetUplink();
+        Logger.Info(Loc.T("direct.starting", cfg.Ssid, DirectApFormat.BandText(cfg.Band), cfg.Channel > 0 ? cfg.Channel.ToString() : Loc.T("direct.channelAuto")));
+        if (!DirectApFormat.AuthSupported(s.Auth)) Logger.Warn(Loc.T("direct.wpa2Only"));
+        try
+        {
+            try
+            {
+                await RunDirectAsync(cfg, ct);
+            }
+            catch (DirectApException ex) when (cfg.Channel > 0 && !ex.NotReady)
+            {
+                // refused with a fixed channel (not allowed in this country, or the driver cannot use it): let the driver choose
+                Logger.Warn(Loc.T("direct.channelRefused", cfg.Channel, ex.Message));
+                await RunDirectAsync(cfg with { Channel = 0 }, ct);
+            }
+            _directWanted = cfg;
+            _directDownSince = null;
+        }
+        catch (DirectApException ex)
+        {
+            throw new HotspotException(Loc.T("direct.failedStart") + ex.Message, ex) { NotReady = ex.NotReady };
+        }
+    }
+
+    private async Task RunDirectAsync(DirectApConfig cfg, CancellationToken ct)
+    {
+        var work = Task.Run(() => Direct.Start(cfg));
+        try
+        {
+            await work.WaitAsync(DirectTimeout, ct);
+        }
+        catch (TimeoutException)
+        {
+            // the Wi-Fi service did not answer in time: whatever it still starts is taken down again
+            _ = work.ContinueWith(_ => Direct.Stop(), TaskScheduler.Default);
+            throw new HotspotException(Loc.T("hotspot.startingHotspotTimedOutNo"));
+        }
+    }
+
+    /// <summary>The D-Link reset itself after joining the pinned network: pinning is switched off for good on this PC.</summary>
+    private void PinLostDongle()
+    {
+        Pin!.DisableForGood(ChannelStrings.PinResetsAdapter);
+        throw new HotspotException(ChannelStrings.PinResetsAdapter) { DongleLost = true };
+    }
+
+    /// <summary>Only the on/off state, without reading the configuration and the device list.</summary>
+    public HotspotState StateQuiet()
+    {
+        if (DirectAlive()) return HotspotState.On;
+        try { return Map(GetContext().Manager.TetheringOperationalState); }
+        catch (HotspotException) { return HotspotState.NoUplink; }
+        catch { return HotspotState.Error; }
+    }
+
     private bool IsOnQuiet()
     {
+        if (Direct.IsRunning) return true;
         try { return GetContext().Manager.TetheringOperationalState == TetheringOperationalState.On; }
         catch { return false; }
     }
@@ -410,11 +603,25 @@ public sealed class HotspotController
         }
         finally { InvalidateContext(); }
         if (r.Status != TetheringOperationStatus.Success)
-            throw new HotspotException(Loc.T("hotspot.hotspotFailedStart2") + StatusText(r.Status) + (string.IsNullOrWhiteSpace(r.AdditionalErrorMessage) ? "" : " - " + r.AdditionalErrorMessage));
+            throw new HotspotException(Loc.T("hotspot.hotspotFailedStart2") + StatusText(r.Status) + (string.IsNullOrWhiteSpace(r.AdditionalErrorMessage) ? "" : " - " + r.AdditionalErrorMessage)) { Status = r.Status };
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        if (Direct.IsRunning)
+        {
+            try
+            {
+                await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
+                Logger.Ok(Loc.T("hotspot.hotspotStopped"));
+            }
+            finally
+            {
+                ChannelInfo.ForgetGoChannel();
+                ResetUplink();
+            }
+            return;
+        }
         try
         {
             var ctx = GetContext();

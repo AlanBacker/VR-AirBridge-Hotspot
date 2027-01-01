@@ -20,7 +20,15 @@ public sealed partial class MainViewModel
     // ================================================================== status card
 
     private string _headline = "", _detail = "";
+    private bool _showHeadline = true;
     public string Headline { get => _headline; private set => Set(ref _headline, value); }
+    /// <summary>
+    /// The headline and its detail line of the hotspot card. Hidden while the hotspot simply runs: the header pill, the
+    /// name below it and the devices card already say all of it.
+    /// </summary>
+    public bool ShowHeadline { get => _showHeadline; private set { if (Set(ref _showHeadline, value)) OnPropertyChanged(nameof(ShowHotspotTop)); } }
+    /// <summary>Something stands above the hotspot's name (headline or hints), so the divider between them is needed.</summary>
+    public bool ShowHotspotTop => _showHeadline || HasHints;
     public string Detail { get => _detail; private set => Set(ref _detail, value); }
     public ObservableCollection<string> HintItems { get; } = new();
     public bool HasHints => HintItems.Count > 0;
@@ -66,7 +74,7 @@ public sealed partial class MainViewModel
 
     public string PinText { get => _pinText; private set => Set(ref _pinText, value); }
     public Tone PinTone { get => _pinTone; private set => Set(ref _pinTone, value); }
-    public bool ShowPinSection => IsAdvanced || !string.IsNullOrWhiteSpace(_s.Channel.PinSsid);
+    public bool ShowPinSection => ChannelPin.Available && (IsAdvanced || !string.IsNullOrWhiteSpace(_s.Channel.PinSsid));
     public bool CanScan { get => _canScan; private set => Set(ref _canScan, value); }
     public System.Windows.Input.ICommand ScanCommand { get; }
 
@@ -136,6 +144,7 @@ public sealed partial class MainViewModel
             Toasts.Show(Loc.T("ui.toast.started"), Tone.Good);
 
         Headline = st.Headline;
+        ShowHeadline = !(st.State == OverallState.Running && st.BusyText == null && st.DesiredOn);
         var detail = st.Detail;
         if (st.BusyText != null) detail = "⏳ " + st.BusyText + "  " + detail;
         Detail = detail;
@@ -158,6 +167,12 @@ public sealed partial class MainViewModel
         CanBeacon = !busy && !st.BeaconRunning;
         TrayCanStart = !(st.DesiredOn && running);
         TrayCanStop = st.DesiredOn || running;
+        if (TrayExitKeepShown == st.Direct)
+        {
+            // a direct-mode hotspot cannot outlive the app: the tray offers no "exit and keep it", and an update says so
+            TrayExitKeepShown = !st.Direct;
+            OnPropertyChanged(nameof(UpdateText));
+        }
 
         // the not-admin banner above the page already says this: don't repeat it in the hotspot card
         var notAdminHint = ShowAdminBanner ? Loc.T("watchdog.notRunningAsAdministratorBuilt") : null;
@@ -167,6 +182,7 @@ public sealed partial class MainViewModel
             HintItems.Clear();
             foreach (var h in hints) HintItems.Add(h);
             OnPropertyChanged(nameof(HasHints));
+            OnPropertyChanged(nameof(ShowHotspotTop));
         }
         ShowUsbTip = st.RxWeak;
 
@@ -176,11 +192,12 @@ public sealed partial class MainViewModel
         ApplyChannel(st);
 
         var hs = st.Hotspot;
-        if (hs != null) WindowsCurrentText = Loc.T("ui.hs.windowsCurrent", hs.Ssid, hs.BandText, hs.AuthText);
+        if (hs != null) WindowsCurrentText = Loc.T(st.Direct ? "ui.hs.directCurrent" : "ui.hs.windowsCurrent", hs.Ssid, hs.BandText, hs.AuthText);
 
         UpdateClients(st.Clients, st.Joins, st.Dhcp.Provider);
         UpdateStatusBar(st);
         UpdateStartPage(st);
+        UpdateSimple(st);
         _host.UpdateTray(st);
         TryPromptDriver(st.Driver);
     }
@@ -209,6 +226,8 @@ public sealed partial class MainViewModel
             new("mac", Loc.T("ui.drv.mac"), d?.Mac),
             new("driver", Loc.T("ui.drv.driver"), drvValue, drvTone, drv.Kind == DriverStateKind.PresentNoDriver ? DriverStrings.InlineWarning : drv.ShortText),
             new("mode", Loc.T("ui.drv.mode"), d?.WirelessMode, d?.WirelessMode != null && !d.WirelessMode.Contains("ax") ? Tone.Warn : Tone.Normal),
+            new("usb", Loc.T("ui.drv.usb"), d == null ? null : st.Usb?.Text,
+                st.Usb == null ? Tone.Normal : st.Usb.SuperSpeed ? Tone.Good : st.Usb3Wanted && st.Usb.ConnectorHasUsb3 ? Tone.Warn : Tone.Normal, Loc.T("ui.opt.usb3Tip")),
             new("status", Loc.T("ui.drv.status"),
                 d == null ? Loc.T(drv.DonglePresent ? "ui.drv.noDriverUnusable" : "ui.drv.notPlugged") : d.StatusText,
                 d == null || d.IsDisabled ? Tone.Bad : Tone.Good),
@@ -224,7 +243,9 @@ public sealed partial class MainViewModel
         bool on = hs?.State == HotspotState.On;
 
         HotspotTitle = !string.IsNullOrWhiteSpace(hs?.Ssid) ? hs!.Ssid! : _s.Ssid;
-        HotspotSubtitle = hs != null && on ? $"{hs.BandText} · {hs.AuthText}" : Loc.T("ui.dash.hotspotOff");
+        HotspotSubtitle = hs != null && on
+            ? $"{hs.BandText} · {hs.AuthText}" + (st.Direct ? " · " + EngineStrings.RunningDirect : "")
+            : Loc.T("ui.dash.hotspotOff");
 
         string beaconNote;
         var b0 = on ? st.Beacon : null; // 热点已关：不再显示上一次的信标结果（满血/指标）
@@ -257,6 +278,8 @@ public sealed partial class MainViewModel
         {
             new("ssid", Loc.T("ui.dash.ssid"), hs?.Ssid),
             new("band", Loc.T("ui.dash.bandAuth"), hs == null ? null : $"{hs.BandText} / {hs.AuthText}"),
+            new("engine", EngineStrings.Label, !on ? null : st.Direct ? (st.DirectFallback ? EngineStrings.RunningDirectFallback : EngineStrings.RunningDirect) : EngineStrings.Windows,
+                st.DirectFallback ? Tone.Warn : Tone.Normal, st.DirectFallback ? Loc.T("direct.hintFallback") : EngineStrings.Tooltip),
             new("clients", Loc.T("ui.dash.clients"), hs == null ? null : $"{hs.ClientCount} / {hs.MaxClients}"),
             new("mac", Loc.T("ui.dash.goMac"), go?.Mac ?? Loc.T(on ? "ui.dash.goSearching" : "ui.dash.hotspotOff")),
             new("ip", Loc.T("ui.dash.ip"),
@@ -300,6 +323,8 @@ public sealed partial class MainViewModel
             new("admin", Loc.T("ui.net.admin"), Loc.T(st.IsAdmin ? "ui.net.adminYes" : "ui.net.adminNo"), st.IsAdmin ? Tone.Good : Tone.Warn),
         });
         if (!_internetBusy && InternetAllowed != st.InternetAllowed) Quietly(() => InternetAllowed = st.InternetAllowed);
+        // the watchdog switches USB 3 mode off by itself when the adapter does not hold it
+        if (!_usb3Busy && OptUsb3 != st.Usb3Wanted) Quietly(() => OptUsb3 = st.Usb3Wanted);
     }
 
     // ================================================================== channel
@@ -414,6 +439,7 @@ public sealed partial class MainViewModel
         foreach (var x in list) Devices.Add(x);
         SelectedDevice = selMac == null ? null : Devices.FirstOrDefault(x => x.Mac == selMac);
         OnPropertyChanged(nameof(HasDevices));
+        RebuildSimpleDevices();
     }
 
     // ================================================================== status bar

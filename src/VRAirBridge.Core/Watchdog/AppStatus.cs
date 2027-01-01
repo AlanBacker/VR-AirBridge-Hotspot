@@ -52,6 +52,16 @@ public sealed class AppStatus
     public PinStatus? Pin { get; init; }
     /// <summary>internet.allow：是否允许连接的设备经由电脑上网。</summary>
     public bool InternetAllowed { get; init; } = true;
+    /// <summary>The "USB 3 mode" setting (the watchdog switches it off by itself when USB 3 does not hold).</summary>
+    public bool Usb3Wanted { get; init; }
+    /// <summary>How the D-Link is connected to USB right now; null = not there / not known.</summary>
+    public UsbLink? Usb { get; init; }
+    /// <summary>The hotspot that runs is the direct access point (no Windows connection sharing).</summary>
+    public bool Direct { get; init; }
+    /// <summary>The direct access point is used because Windows' connection sharing is stuck (setting "auto").</summary>
+    public bool DirectFallback { get; init; }
+    /// <summary>The "engine" setting: auto | windows | direct.</summary>
+    public string Engine { get; init; } = "auto";
 
     public static string HeadlineFor(OverallState s) => s switch
     {

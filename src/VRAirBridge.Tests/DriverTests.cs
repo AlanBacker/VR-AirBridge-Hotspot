@@ -32,7 +32,7 @@ public class DriverTests
         var r = DriverInstaller.MapPnpUtil(259, "Microsoft PnP Utility\n\nAdding driver package:  netrtwlanufb.inf\nDriver package added successfully.\nPublished Name:         oem42.inf\n", null);
         Assert.Equal(PnpUtilOutcome.StagedNoDevice, r.Outcome);
         Assert.True(r.Ok);
-        Assert.Equal("驱动已放入系统，插上网卡会自动装", r.Message);
+        Assert.Equal("驱动已导入，插入网卡后自动安装", r.Message);
         Assert.Equal("oem42.inf", r.PublishedName);
     }
 
@@ -284,7 +284,7 @@ public class DriverTests
     [Fact]
     public void NoDriverHint_PointsToBuiltInDriver_NotMeta()
     {
-        Assert.Equal("点击「安装驱动」即可（软件已内置 D-Link/Realtek 驱动 1.27.831.2023）", DriverStrings.NoDriverHint);
+        Assert.Equal("点击“安装驱动”", DriverStrings.NoDriverHint);
         Assert.Equal(DriverStrings.NoDriverHint, DongleInfo.NoDriverHint);
         foreach (var s in new[] { DriverStrings.NoDriverHint, DriverStrings.InlineWarning, DriverStrings.StartNeedsDriver, DriverStrings.PromptText })
         {

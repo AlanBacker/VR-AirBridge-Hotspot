@@ -129,7 +129,18 @@ internal sealed class AppController : IUiHost
     {
         if (_exiting) return;
         var st = _wd.Status;
-        if (ask && !stopHotspot && st.Dhcp.Provider == DhcpProvider.Ours && st.Hotspot?.State == HotspotState.On)
+        if (ask && !stopHotspot && st.Direct)
+        {
+            // a direct-mode hotspot lives inside this app: "exit and keep it" does not exist, so say what exiting means
+            ShowWindow();
+            var d = DialogVm.Custom(Loc.T("dialog.exitTitle"), Loc.T("dialog.exitTextDirect"), DialogKind.Warning, "cancel",
+                new DialogButtonVm(Loc.T("dialog.exitStop"), "stop", danger: true),
+                new DialogButtonVm(Loc.T("dialog.dontExit"), "cancel", primary: true));
+            if (await Vm.Dialogs.ShowAsync(d) != "stop") return;
+            if (_exiting) return;
+            stopHotspot = true;
+        }
+        else if (ask && !stopHotspot && st.Dhcp.Provider == DhcpProvider.Ours && st.Hotspot?.State == HotspotState.On)
         {
             ShowWindow();
             var d = DialogVm.Custom(Loc.T("dialog.exitTitle"), Loc.T("dialog.exitText"), DialogKind.Warning, "cancel",

@@ -17,18 +17,22 @@ namespace VRAirBridge.App.Ui.Services;
 /// <summary>
 /// <c>--ui-screenshot</c>: renders the main window for every mock state × language × theme to PNG, off-screen, with
 /// animations disabled. Files are named <c>&lt;state&gt;-&lt;lang&gt;-&lt;theme&gt;.png</c>; the tray menu is
-/// <c>traymenu-&lt;lang&gt;-&lt;theme&gt;.png</c> and the minimum window size is <c>compact-…</c>.
+/// <c>traymenu-&lt;lang&gt;-&lt;theme&gt;.png</c>, the minimum window size is <c>compact-…</c> and <c>tall-…</c> shows the whole sidebar.
+/// <c>simple-…</c> are the states of the simple view at its own window size.
 /// <c>layout\</c> holds the log-panel layout check (see <see cref="RenderLayoutChecks"/>).
 /// Uses <see cref="MockData"/> only — the real config.json is never read.
 /// </summary>
 internal static class ScreenshotRenderer
 {
     internal static readonly string[] ThemeNames = { ThemeManager.DarkSetting, ThemeManager.LightSetting };
-    private const double DefaultWidth = 1200, DefaultHeight = 780, MinWidth = 1000, MinHeight = 640;
+    private const double DefaultWidth = 1200, DefaultHeight = 780, MinWidth = 1000, MinHeight = 640, TallHeight = 2200;
 
     // Lines for layout\layout-check.txt, collected during one RenderAll call.
     private static List<string> s_layoutReport = new();
     private static List<string> s_failures = new();
+    // VRAB_UI_SHOTS=simple-,running-zh : render only the images whose name contains one of these (quick look while
+    // working on one view); the layout checks of part 2 are skipped then.
+    private static string[] s_only = Array.Empty<string>();
 
     /// <summary>Renders everything; returns (files written, failures).</summary>
     internal static (int Written, List<string> Failures) RenderAll(string dir, string exePath)
@@ -42,10 +46,11 @@ internal static class ScreenshotRenderer
         s_layoutReport = new List<string>
         {
             "Log panel layout check (--ui-screenshot).",
-            "Part 1: every dashboard scene at the default window size; the page itself must not scroll (only the log list does).",
+            "Part 1: every scene at the default window size of its view; the page itself must not scroll (in the dashboard only the log list does).",
             "",
         };
         int written = 0;
+        s_only = (Environment.GetEnvironmentVariable("VRAB_UI_SHOTS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         try
         {
             foreach (var lang in Loc.Codes)
@@ -60,13 +65,24 @@ internal static class ScreenshotRenderer
                         if (Try(failures, $"{name}-{lang}-{theme}", () => RenderScene(dir, name, name, lang, theme, exePath, DefaultWidth, DefaultHeight)))
                             written++;
                     }
+                    foreach (var name in MockData.SimpleSceneNames)
+                    {
+                        if (Try(failures, $"{name}-{lang}-{theme}", () => RenderScene(dir, name, name, lang, theme, exePath, MainWindow.SimpleWidth, MainWindow.SimpleHeight)))
+                            written++;
+                    }
                     if (Try(failures, $"compact-{lang}-{theme}", () => RenderScene(dir, "running", "compact", lang, theme, exePath, MinWidth, MinHeight)))
+                        written++;
+                    // tall enough for the whole sidebar: every settings card in every language, without scrolling
+                    if (Try(failures, $"tall-{lang}-{theme}", () => RenderScene(dir, "running", "tall", lang, theme, exePath, DefaultWidth, TallHeight)))
                         written++;
                     if (Try(failures, $"traymenu-{lang}-{theme}", () => RenderTrayMenu(dir, lang, theme, exePath)))
                         written++;
+                    // direct mode: the hotspot ends with the app, so "exit and keep the hotspot" is not offered
+                    if (Try(failures, $"traymenu-direct-{lang}-{theme}", () => RenderTrayMenu(dir, lang, theme, exePath, "direct")))
+                        written++;
                 }
             }
-            written += RenderLayoutChecks(Path.Combine(dir, "layout"), exePath, failures);
+            if (s_only.Length == 0) written += RenderLayoutChecks(Path.Combine(dir, "layout"), exePath, failures);
         }
         finally
         {
@@ -92,6 +108,7 @@ internal static class ScreenshotRenderer
 
     private static bool Try(List<string> failures, string what, Action a)
     {
+        if (s_only.Length > 0 && !s_only.Any(what.Contains)) return false;
         try
         {
             a();
@@ -141,7 +158,9 @@ internal static class ScreenshotRenderer
             w.Show();
             Settle(w);
             Save(RenderElement(w, 1.0, null), Path.Combine(dir, $"{fileState}-{lang}-{theme}.png"));
-            if (!vm.ShowStart && width >= DefaultWidth && height >= DefaultHeight)
+            if (vm.IsSimple)
+                CheckSimpleFits(w, $"{fileState}-{lang}-{theme}");
+            else if (!vm.ShowStart && width >= DefaultWidth && height >= DefaultHeight)
                 CheckPageFits(w, $"{fileState}-{lang}-{theme}");
         }
         finally
@@ -151,9 +170,9 @@ internal static class ScreenshotRenderer
         }
     }
 
-    private static void RenderTrayMenu(string dir, string lang, string theme, string exePath)
+    private static void RenderTrayMenu(string dir, string lang, string theme, string exePath, string scene = "running")
     {
-        var vm = NewVm(MockData.Build("running"), theme, exePath);
+        var vm = NewVm(MockData.Build(scene), theme, exePath);
         var w = new Window
         {
             WindowStyle = WindowStyle.None,
@@ -176,7 +195,7 @@ internal static class ScreenshotRenderer
         {
             w.Show();
             Settle(w);
-            Save(RenderElement(w, 1.0, ThemeManager.Brush("B.Window")), Path.Combine(dir, $"traymenu-{lang}-{theme}.png"));
+            Save(RenderElement(w, 1.0, ThemeManager.Brush("B.Window")), Path.Combine(dir, scene == "running" ? $"traymenu-{lang}-{theme}.png" : $"traymenu-{scene}-{lang}-{theme}.png"));
         }
         finally
         {
@@ -228,8 +247,60 @@ internal static class ScreenshotRenderer
         int written = 0;
         foreach (var c in LayoutCases())
             written += TryCount(failures, "layout " + c.Name, () => CheckLayout(dir, c, exePath, report, failures));
+        report.AddRange(new[] { "", "Part 3: switching between the simple and the detailed view (window size, minimum size, place).", "" });
+        Try(failures, "view switch", () => CheckViewSwitch(exePath, report, failures));
         File.WriteAllLines(Path.Combine(dir, "layout-check.txt"), report);
         return written;
+    }
+
+    /// <summary>
+    /// Each view has its own window size: switching gives the window that size, keeps it on the screen, and returns to the
+    /// size the user gave a view before. The window is never shown here.
+    /// </summary>
+    private static void CheckViewSwitch(string exePath, List<string> report, List<string> failures)
+    {
+        var wa = SystemParameters.WorkArea;
+        var vm = NewVm(MockData.Build("simple-on"), ThemeNames[0], exePath);
+        try
+        {
+            var w = new MainWindow(vm) { WindowStartupLocation = WindowStartupLocation.Manual, Left = wa.Left + 60, Top = wa.Top + 40 };
+            void Step(string name, bool simple, double width, double height)
+            {
+                double wantW = Math.Min(width, wa.Width - 16), wantH = Math.Min(height, wa.Height - 16);
+                double minW = simple ? MainWindow.SimpleMinWidth : MainWindow.DetailedMinWidth;
+                double minH = simple ? MainWindow.SimpleMinHeight : MainWindow.DetailedMinHeight;
+                w.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle); // let the bindings follow
+                bool onScreen = w.Left >= wa.Left - 0.5 && w.Top >= wa.Top - 0.5 && w.Left + w.Width <= wa.Right + 0.5 && w.Top + w.Height <= wa.Bottom + 0.5;
+                bool ok = vm.IsSimple == simple
+                    && Math.Abs(w.Width - wantW) < 0.5 && Math.Abs(w.Height - wantH) < 0.5
+                    && w.MinWidth == (minW > wa.Width ? Math.Max(640, wa.Width) : minW)
+                    && w.MinHeight == (minH > wa.Height ? Math.Max(480, wa.Height) : minH)
+                    && (w.Simple.Visibility == Visibility.Visible) == simple
+                    && w.IsCompact == w.Width < MainWindow.CompactWidth
+                    && onScreen;
+                report.Add(Inv($"{name} | simple {vm.IsSimple} | window {w.Width:0}x{w.Height:0} at {w.Left:0},{w.Top:0} | min {w.MinWidth:0}x{w.MinHeight:0} | want {wantW:0}x{wantH:0} | ")
+                    + (ok ? "PASS" : "FAIL"));
+                if (!ok) failures.Add("layout view switch " + name);
+            }
+
+            Step("starts simple", true, MainWindow.SimpleWidth, MainWindow.SimpleHeight);
+            vm.DetailedViewCommand.Execute(null);
+            Step("to detailed", false, MainWindow.DetailedWidth, MainWindow.DetailedHeight);
+            // the user makes the detailed window smaller and moves it; the simple view must not inherit that, and coming back must
+            w.Width = MainWindow.DetailedMinWidth + 40;
+            w.Height = MainWindow.DetailedMinHeight + 20;
+            w.Left = wa.Left + 8;
+            w.Top = wa.Top + 8;
+            vm.SimpleViewCommand.Execute(null);
+            Step("back to simple", true, MainWindow.SimpleWidth, MainWindow.SimpleHeight);
+            vm.SimpleSettingsCommand.Execute(null);
+            vm.AllSettingsCommand.Execute(null);
+            Step("all settings", false, MainWindow.DetailedMinWidth + 40, MainWindow.DetailedMinHeight + 20);
+            bool sidebar = vm.SidebarOpen && !vm.SimpleSettingsOpen && Math.Abs(w.Left - (wa.Left + 8)) < 0.5 && Math.Abs(w.Top - (wa.Top + 8)) < 0.5;
+            report.Add("all settings opens the sidebar, at the place the detailed window had | " + (sidebar ? "PASS" : "FAIL"));
+            if (!sidebar) failures.Add("layout view switch: sidebar or place");
+        }
+        finally { vm.Detach(); }
     }
 
     private static int TryCount(List<string> failures, string what, Func<int> a)
@@ -302,6 +373,17 @@ internal static class ScreenshotRenderer
         s_layoutReport.Add(Inv($"{name} | {w.ActualWidth:0}x{w.ActualHeight:0} | page scroll range {range:0.##} | log card {card.ActualHeight:0.##} (min {panel.LastMinHeight:0}) | ")
             + (ok ? "PASS" : "FAIL"));
         if (!ok) s_failures.Add("layout " + name + Loc.T("common.colon") + Inv($"the page scrolls by {range:0.##} DIP at the default window size"));
+    }
+
+    /// <summary>The simple view at its default window size: neither its home page nor its settings page may scroll.</summary>
+    private static void CheckSimpleFits(MainWindow w, string name)
+    {
+        var page = w.Vm.SimpleSettingsOpen ? w.Simple.SettingsScroll : w.Simple.HomeScroll;
+        double range = page.ScrollableHeight;
+        bool ok = range <= 0.5;
+        s_layoutReport.Add(Inv($"{name} | {w.ActualWidth:0}x{w.ActualHeight:0} | page scroll range {range:0.##} | content {page.ExtentHeight:0.##} of {page.ViewportHeight:0.##} | ")
+            + (ok ? "PASS" : "FAIL"));
+        if (!ok) s_failures.Add("layout " + name + Loc.T("common.colon") + Inv($"the simple view scrolls by {range:0.##} DIP at its default window size"));
     }
 
     /// <summary>Measures the log panel; returns true when the page had to be scrolled (short window).</summary>

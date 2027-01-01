@@ -67,7 +67,7 @@ public sealed partial class MainViewModel
             : Loc.T("ui.update.downloading", _release.DisplayVersion, ((int)_updatePercent).ToString(CultureInfo.InvariantCulture)),
         UpdatePhase.Installing => Loc.T("ui.update.installing"),
         UpdatePhase.Failed => _updateError ?? "",
-        _ => Loc.T("ui.update.availableText", AppInfo.DisplayVersion),
+        _ => Loc.T(_last?.Direct == true ? "ui.update.availableTextDirect" : "ui.update.availableText", AppInfo.DisplayVersion),
     };
 
     /// <summary>The release can be installed here (exe attached, SHA-256 known): otherwise only the download page is offered.</summary>
@@ -126,7 +126,7 @@ public sealed partial class MainViewModel
         nameof(UpdatePercent), nameof(UpdateTone), nameof(UpdateIcon), nameof(UpdateTitle), nameof(UpdateText),
         nameof(ShowUpdateInstall), nameof(UpdateInstallText), nameof(ShowUpdateSkip), nameof(ShowUpdatePage),
         nameof(ShowUpdateNotes), nameof(ShowUpdateLater), nameof(CanCheckUpdates), nameof(CheckUpdatesText),
-        nameof(UpdateStatusText), nameof(UpdateStatusTone), nameof(LastCheckedText),
+        nameof(UpdateStatusText), nameof(UpdateStatusTone), nameof(LastCheckedText), nameof(ShowUpdateDetail),
     };
 
     private void RaiseUpdate()
@@ -291,7 +291,7 @@ public sealed partial class MainViewModel
         int online = _last?.Clients.Count(c => c.Online) ?? 0;
         if (online > 0)
         {
-            var d = DialogVm.Custom(Loc.T("ui.update.confirmTitle"), Loc.T("ui.update.confirmText", online), DialogKind.Question, DialogVm.No,
+            var d = DialogVm.Custom(Loc.T("ui.update.confirmTitle"), Loc.T(_last?.Direct == true ? "ui.update.confirmTextDirect" : "ui.update.confirmText", online), DialogKind.Question, DialogVm.No,
                 new DialogButtonVm(Loc.T("ui.update.install"), DialogVm.Yes, primary: true),
                 new DialogButtonVm(Loc.T("dialog.cancel"), DialogVm.No));
             if (await Dialogs.ShowAsync(d) != DialogVm.Yes) return;

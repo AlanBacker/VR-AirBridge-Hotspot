@@ -121,6 +121,8 @@ public sealed class DeviceRowVm
     public bool Online { get; init; }
     public Tone Tone { get; init; }
     public Tone DotTone => Tone == Tone.Bad ? Tone.Bad : Online ? (Tone == Tone.Warn ? Tone.Warn : Tone.Good) : Tone.Dim;
+    /// <summary>The one thing shown next to the name in the simple view: the address, or what is wrong.</summary>
+    public string Brief => Tone != Tone.Bad && Ip.Length > 0 && Ip != "\u2014" ? Ip : State;
 
     public string CopyText => string.Join("\t", new[] { Name, Mac, Ip, State, LastSeen, Note, Hint }.Where(s => s.Length > 0));
     public override string ToString() => string.Join("  ", new[] { Name, Ip, State }.Where(s => s.Length > 0));

@@ -944,6 +944,27 @@
         </Grid>
     </DataTemplate>
 
+    <!-- One toast (ToastVm): tinted border, icon, text, dismiss button. -->
+    <DataTemplate x:Key="ToastTpl">
+        <Grid Margin="0,8,0,0" c:ToastMotion.Enabled="True" c:ToastMotion.Leaving="{Binding IsLeaving}">
+            <Border CornerRadius="8" Background="{DynamicResource B.PopupBg}" Effect="{DynamicResource E.Toast}" />
+            <Border CornerRadius="8" Background="{DynamicResource B.PopupBg}" BorderThickness="1"
+                    BorderBrush="{Binding Tone, Converter={StaticResource ToneBrush}, ConverterParameter=border}"
+                    Padding="12,10,6,10">
+                <DockPanel>
+                    <c:IconView DockPanel.Dock="Left" Size="16" Margin="0,1,10,0" VerticalAlignment="Top"
+                                Data="{Binding IconKey, Converter={StaticResource IconKey}}"
+                                Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Icon}" Width="24" Height="24" Margin="6,-3,0,0"
+                            VerticalAlignment="Top" c:Btn.Icon="{StaticResource I.x}" c:Btn.IconSize="13"
+                            ToolTip="{l:T ui.toast.dismiss}" AutomationProperties.Name="{l:T ui.toast.dismiss}"
+                            Command="{Binding DismissCommand}" />
+                    <TextBlock Text="{Binding Text, Converter={StaticResource Disp}}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                </DockPanel>
+            </Border>
+        </Grid>
+    </DataTemplate>
+
     <!-- Callout box (hints / warnings): tone picks the tint. -->
     <Style x:Key="Callout" TargetType="Border">
         <Setter Property="CornerRadius" Value="8" />

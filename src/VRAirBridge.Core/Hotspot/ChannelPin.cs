@@ -29,6 +29,13 @@ public sealed record PinStatus(PinPhase Phase, string? Ssid, int? StaChannel, st
 /// </summary>
 public sealed class ChannelPin
 {
+    /// <summary>
+    /// Channel pinning is switched off in this version: it makes the D-Link join a Wi-Fi network as a client, and that is
+    /// exactly what makes the Realtek driver switch USB mode and the adapter restart, in the worst case endlessly until
+    /// it is unplugged (2026-12-19, 2026-12-24). A saved setting is cleared with a notice the first time it would be used.
+    /// </summary>
+    public static bool Available { get; set; }
+
     public const int PinMetric = 500;
     public static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan VerifyWindow = TimeSpan.FromSeconds(60);
@@ -41,6 +48,8 @@ public sealed class ChannelPin
     private int? _staChannel;
     private DateTime _pinnedAt;
     private Guid _dongle;
+    private string? _donglePnp;
+    private bool _connectedJustNow;
     private string? _suppressedFor;
     private string? _suppressReason;
 
@@ -54,6 +63,54 @@ public sealed class ChannelPin
     }
 
     public bool Active { get { lock (_lock) return _phase is PinPhase.Pinned or PinPhase.Verified or PinPhase.Unverified; } }
+
+    /// <summary>The last <see cref="BeforeStartAsync"/> connected the D-Link itself (it was not connected to that network already).</summary>
+    public bool ConnectedJustNow => _connectedJustNow;
+
+    /// <summary>Seconds since the D-Link joined the pinned network; null when not pinned.</summary>
+    public double? SecondsSincePinned { get { lock (_lock) return Active ? (DateTime.Now - _pinnedAt).TotalSeconds : null; } }
+
+    /// <summary>The D-Link that was pinned is still there and its driver runs.</summary>
+    public bool DonglePresent => _donglePnp == null || AdapterControl.IsStarted(_donglePnp);
+
+    /// <summary>
+    /// After the D-Link joined the pinned network: watches for <see cref="StartPolicy.PinWatchSeconds"/> whether it stays.
+    /// On some PCs the driver's USB mode switch service (RTUsbSwSrvc) re-enumerates the adapter 2 to 9 seconds after it joins
+    /// a 5 GHz network. false = it disappeared.
+    /// </summary>
+    public async Task<bool> SurvivesAsync(CancellationToken ct)
+    {
+        var until = DateTime.UtcNow.AddSeconds(StartPolicy.PinWatchSeconds);
+        while (DateTime.UtcNow < until)
+        {
+            if (!DonglePresent) return false;
+            await Task.Delay(500, ct);
+        }
+        return DonglePresent;
+    }
+
+    /// <summary>
+    /// Pinning makes the D-Link reset itself on this PC: switches the setting off for good (not only for this run),
+    /// forgets the connection and tells the user why.
+    /// </summary>
+    public void DisableForGood(string reason)
+    {
+        var s = _settings();
+        bool was = (s.Channel.PinSsid ?? "").Trim().Length > 0;
+        s.Channel.PinSsid = "";
+        lock (_lock)
+        {
+            _phase = PinPhase.Off;
+            _staChannel = null;
+            _suppressedFor = null;
+            _suppressReason = null;
+            _connectedJustNow = false;
+        }
+        if (!was) return;
+        try { _save(); } catch { }
+        Logger.Warn(Loc.T("pin.channelPin") + reason);
+        try { Notice?.Invoke(reason); } catch { }
+    }
     public int? StaChannel => _staChannel;
 
     public PinStatus Status
@@ -105,6 +162,12 @@ public sealed class ChannelPin
     public async Task<bool> BeforeStartAsync(AppSettings s, CancellationToken ct)
     {
         var ssid = (s.Channel.PinSsid ?? "").Trim();
+        if (!Available)
+        {
+            _connectedJustNow = false;
+            if (ssid.Length > 0) DisableForGood(ChannelStrings.PinResetsAdapter);
+            return false;
+        }
         try
         {
             return await BeforeStartCoreAsync(s, ssid, ct);
@@ -121,6 +184,7 @@ public sealed class ChannelPin
 
     private async Task<bool> BeforeStartCoreAsync(AppSettings s, string ssid, CancellationToken ct)
     {
+        _connectedJustNow = false;
         if (ssid.Length == 0)
         {
             if (Active) Release(Loc.T("pin.setNoPin"));
@@ -133,6 +197,7 @@ public sealed class ChannelPin
         var dongle = DongleInfo.Find();
         if (dongle == null || !Guid.TryParse(dongle.Guid, out var dg)) return false;
         _dongle = dg;
+        _donglePnp = dongle.PnpId;
 
         var conn = WlanNative.QueryConnection(dg);
         bool alreadyConnected = conn is { State: 1 } && conn.Ssid == ssid;
@@ -145,6 +210,7 @@ public sealed class ChannelPin
         {
             Logger.Info(string.Format(ChannelStrings.PinConnecting, ssid));
             WlanNative.Connect(dg, profileName);
+            _connectedJustNow = true;
             var until = DateTime.UtcNow + ConnectTimeout;
             while (true)
             {

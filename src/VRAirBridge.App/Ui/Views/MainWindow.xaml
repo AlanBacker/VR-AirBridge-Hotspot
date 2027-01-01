@@ -43,7 +43,8 @@
     </Window.Resources>
 
     <Grid>
-        <Grid x:Name="Main">
+        <!-- ============================================================ detailed view -->
+        <Grid x:Name="Main" Visibility="{Binding IsSimple, Converter={StaticResource BoolVisInv}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -55,6 +56,9 @@
             <Border Grid.Row="0" Padding="16,10,14,10" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource B.Divider}">
                 <DockPanel LastChildFill="True">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource HeaderBtn}" Tag="{l:T ui.simple.simple}" c:Btn.Icon="{StaticResource I.minimize-2}"
+                                ToolTip="{l:T ui.simple.simple}" AutomationProperties.Name="{l:T ui.simple.simple}"
+                                Command="{Binding SimpleViewCommand}" />
                         <Button Style="{StaticResource HeaderBtn}" Tag="{l:T ui.header.refresh}" c:Btn.Icon="{StaticResource I.refresh-cw}"
                                 ToolTip="{l:T ui.header.refreshTip}" AutomationProperties.Name="{l:T ui.header.refresh}"
                                 Command="{Binding RefreshCommand}" />
@@ -182,30 +186,8 @@
                 </Border>
 
                 <!-- ==================================================== toasts (main column only, never over the sidebar) -->
-                <ItemsControl x:Name="ToastList" ItemsSource="{Binding Toasts.Items}" Focusable="False"
-                              Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,14" Width="380">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Grid Margin="0,8,0,0" c:ToastMotion.Enabled="True" c:ToastMotion.Leaving="{Binding IsLeaving}">
-                                <Border CornerRadius="8" Background="{DynamicResource B.PopupBg}" Effect="{DynamicResource E.Toast}" />
-                                <Border CornerRadius="8" Background="{DynamicResource B.PopupBg}" BorderThickness="1"
-                                        BorderBrush="{Binding Tone, Converter={StaticResource ToneBrush}, ConverterParameter=border}"
-                                        Padding="12,10,6,10">
-                                    <DockPanel>
-                                        <c:IconView DockPanel.Dock="Left" Size="16" Margin="0,1,10,0" VerticalAlignment="Top"
-                                                    Data="{Binding IconKey, Converter={StaticResource IconKey}}"
-                                                    Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" />
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource Btn.Icon}" Width="24" Height="24" Margin="6,-3,0,0"
-                                                VerticalAlignment="Top" c:Btn.Icon="{StaticResource I.x}" c:Btn.IconSize="13"
-                                                ToolTip="{l:T ui.toast.dismiss}" AutomationProperties.Name="{l:T ui.toast.dismiss}"
-                                                Command="{Binding DismissCommand}" />
-                                        <TextBlock Text="{Binding Text, Converter={StaticResource Disp}}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                    </DockPanel>
-                                </Border>
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <ItemsControl x:Name="ToastList" ItemsSource="{Binding Toasts.Items}" ItemTemplate="{StaticResource ToastTpl}" Focusable="False"
+                              Grid.Column="0" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,18,14" Width="380" />
             </Grid>
 
             <!-- ======================================================== status bar -->
@@ -236,6 +218,9 @@
                 </ItemsControl>
             </Border>
         </Grid>
+
+        <!-- ============================================================ simple view -->
+        <v:SimpleView x:Name="Simple" Visibility="{Binding IsSimple, Converter={StaticResource BoolVis}}" />
 
         <!-- ============================================================ dialogs -->
         <v:DialogLayer x:Name="DialogLayer" DataContext="{Binding Dialogs}" />

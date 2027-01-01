@@ -107,17 +107,20 @@ public sealed partial class MainViewModel
         }
         var band = SelectedBand?.Value ?? "5GHz";
         var auth = SelectedAuth?.Value ?? "WPA2";
+        var engine = SelectedEngine?.Value ?? EnginePolicy.Auto;
+        int.TryParse(SelectedDirectChannel?.Value, out var directChannel);
         if (band != "5GHz" && !await ConfirmAsync(Loc.T("ui.hs.confirmBand"), DialogKind.Warning)) return;
         if (auth == "WPA3" && !await ConfirmAsync(Loc.T("ui.hs.confirmWpa3"), DialogKind.Warning)) return;
         await RunUiOpAsync(async () =>
         {
-            var e = await _wd!.ApplyHotspotSettingsAsync(ssid, pw, band, auth);
+            var e = await _wd!.ApplyHotspotSettingsAsync(ssid, pw, band, auth, engine, directChannel);
             if (e != null) Info(Loc.T("ui.hs.applyFailed", e), DialogKind.Warning);
             else
             {
                 WindowsCurrentText = Loc.T("ui.hs.saved");
                 Toasts.Show(Loc.T("ui.toast.applied"), Tone.Good);
                 UpdateStartPage(_last);
+                SimpleSettingsOpen = false; // simple view: saved, back to the home page with the new name
             }
         });
     }
@@ -191,6 +194,28 @@ public sealed partial class MainViewModel
             _internetBusy = false;
             Quietly(() => InternetAllowed = _s.Internet.Allow);
             _host.SetTrayInternet(_s.Internet.Allow);
+        }
+    }
+
+    private bool _usb3Busy;
+
+    private async Task ToggleUsb3Async(bool usb3)
+    {
+        if (_usb3Busy || !Live) { Quietly(() => OptUsb3 = _s.Usb3); return; }
+        _usb3Busy = true;
+        try
+        {
+            var (ok, msg) = await _wd!.SetUsb3Async(usb3);
+            Logger.Write(ok ? LogLevel.Ok : LogLevel.Warn, msg.Replace("\n", " "));
+            if (!ok && _host.IsWindowVisible) Info(msg, DialogKind.Warning);
+            else if (!_host.IsWindowVisible) _host.Balloon(new Notification(ok ? NotifyKind.Info : NotifyKind.Warning, Loc.T("usb.modeTitle"), msg));
+            else Toasts.Show(msg, ok ? Tone.Good : Tone.Accent);
+        }
+        catch (Exception ex) { Logger.Error(Loc.T("usb.modeTitle") + ": " + ex.Message); }
+        finally
+        {
+            _usb3Busy = false;
+            Quietly(() => OptUsb3 = _s.Usb3);
         }
     }
 

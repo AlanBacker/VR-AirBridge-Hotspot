@@ -31,6 +31,7 @@ public static class ChannelStrings
 
     // 钉住过程
     public static string PinFallback => Loc.T("channel.pinFallback");
+    public static string PinResetsAdapter => Loc.T("channel.pinResetsAdapter");
     public static string PinNeedAdmin => Loc.T("channel.pinNeedAdmin");
     public static string PinNoProfile => Loc.T("channel.pinNoProfile");
     public static string PinConnectFailed => Loc.T("channel.pinConnectFailed");

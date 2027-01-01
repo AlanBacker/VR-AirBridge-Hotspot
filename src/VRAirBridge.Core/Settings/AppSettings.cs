@@ -43,6 +43,11 @@ public sealed class ChannelSettings
     /// 空 = 不钉住（默认）。驱动 / 系统不支持时会自动回退到不钉住。
     /// </summary>
     public string PinSsid { get; set; } = "";
+    /// <summary>
+    /// The channel of the direct access point (engine "direct"): 36, 40, 44, 48, 149, 153, 157 or 161 on 5 GHz.
+    /// 0 = the adapter's driver picks one (default).
+    /// </summary>
+    public int Direct { get; set; }
 }
 
 public sealed class UiSettings
@@ -55,6 +60,8 @@ public sealed class UiSettings
     public bool Advanced { get; set; }
     /// <summary>“开始使用”向导已完成（热点成功运行过一次或用户点了跳过）。</summary>
     public bool SetupDone { get; set; }
+    /// <summary>Simple view (one on/off button, name, password, devices); false = the detailed dashboard.</summary>
+    public bool Simple { get; set; } = true;
 }
 
 /// <summary>Update check against the GitHub releases of the app.</summary>
@@ -81,6 +88,10 @@ public sealed class RevertState
     public int PinMetricIfIndex { get; set; }
     public bool PinMetricWasAutomatic { get; set; } = true;
     public int PinMetricPrevious { get; set; }
+    /// <summary>GUID of the D-Link whose driver the app set to "USB 2.0 only" ("" = not set by the app).</summary>
+    public string UsbModeLockedFor { get; set; } = "";
+    /// <summary>Wi-Fi profiles on the D-Link that the app set from "connect automatically" to "connect manually", as "adapter GUID|profile name".</summary>
+    public List<string> DongleProfilesMadeManual { get; set; } = new();
 }
 
 public sealed class AppSettings
@@ -99,6 +110,19 @@ public sealed class AppSettings
     public bool MinimizeToTray { get; set; } = true;
     /// <summary>真正退出程序时保持热点开启（注意：退出后本软件提供的 DHCP 会停止）</summary>
     public bool KeepHotspotOnClose { get; set; }
+    /// <summary>
+    /// Run the D-Link as a USB 3 device (faster link to the PC; needs a USB 3 socket that holds it). Off = USB 2.0, which
+    /// works in every socket. On by default: in a USB 2.0 socket the adapter simply runs as USB 2.0, and the app switches
+    /// this off by itself when the adapter keeps restarting in USB 3 mode.
+    /// </summary>
+    public bool Usb3 { get; set; } = true;
+    /// <summary>
+    /// What starts the hotspot: auto | windows | direct. "windows" = Windows' Mobile hotspot (needs its connection
+    /// sharing). "direct" = this app asks the Wi-Fi service for the access point itself: no connection sharing involved,
+    /// the channel can be chosen, but the hotspot ends when the app exits. "auto" (default) = Windows' hotspot, and the
+    /// direct one while Windows' connection sharing is stuck.
+    /// </summary>
+    public string Engine { get; set; } = "auto";
     public bool ShowDebugLog { get; set; } = true;
     public int WatchdogIntervalSeconds { get; set; } = 4;
     public DhcpSettings Dhcp { get; set; } = new();
@@ -153,6 +177,10 @@ public sealed class SettingsStore
     public const string FolderName = "VRAirBridgeHotspot";
     public const string ConfigFileName = "config.json";
     public const string LeaseFileName = "dhcp-leases.json";
+    /// <summary>Exists while the direct access point runs (see DirectAp.MarkerPath).</summary>
+    public const string DirectMarkerFileName = "direct-ap.on";
+    /// <summary>Left by an instance that exits with a direct access point running, for the instance that replaces it (see DirectResume).</summary>
+    public const string DirectResumeFileName = "direct-ap.resume";
     public const string LogFolderName = "logs";
 
     private readonly object _lock = new();
@@ -212,6 +240,8 @@ public sealed class SettingsStore
             if (string.IsNullOrWhiteSpace(s.Ui.Language)) s.Ui.Language = "auto";
             if (string.IsNullOrWhiteSpace(s.Ui.Theme)) s.Ui.Theme = "system";
             s.Revert.PinProfilesAdded ??= new List<string>();
+            s.Revert.DongleProfilesMadeManual ??= new List<string>();
+            s.Revert.UsbModeLockedFor ??= "";
             s.Revert.DisabledAdapters ??= new List<string>();
             s.Revert.ForwardingEnabledOn ??= new List<string>();
             s.Notes = new AppSettings().Notes;

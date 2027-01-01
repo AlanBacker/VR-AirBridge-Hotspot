@@ -34,6 +34,12 @@
     <DefineConstants>$(DefineConstants);TEST_NO_ELEVATE</DefineConstants>
   </PropertyGroup>
 
+  <!-- Development build of the headless mode (dotnet build -p:DevAgent=true): the "agent" switch then also offers
+       single-step commands and "reload". Never set for a release. -->
+  <PropertyGroup Condition="'$(DevAgent)' == 'true'">
+    <DefineConstants>$(DefineConstants);DEV_AGENT</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\VRAirBridge.Core\VRAirBridge.Core.csproj" />
   </ItemGroup>

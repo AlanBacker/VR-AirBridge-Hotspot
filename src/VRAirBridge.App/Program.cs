@@ -11,6 +11,7 @@ using VRAirBridge.App.Ui.Theme;
 using VRAirBridge.App.Ui.ViewModels;
 using VRAirBridge.App.Ui.Views;
 using VRAirBridge.Core;
+using VRAirBridge.Core.Agent;
 using VRAirBridge.Core.Hotspot;
 using VRAirBridge.Core.Logging;
 using VRAirBridge.Core.Nat;
@@ -62,6 +63,8 @@ internal sealed class AppOptions
     /// <summary>Development: "--ui-demo [scene]" opens the window with mock data to try the UI by hand.</summary>
     public bool UiDemo { get; private set; }
     public string? UiDemoScene { get; private set; }
+    /// <summary>"--agent": no window and no tray icon; controlled through a local named pipe (status, log, start, stop...).</summary>
+    public bool Agent { get; private set; }
 
     public static AppOptions Parse(string[] args)
     {
@@ -89,6 +92,7 @@ internal sealed class AppOptions
                 case "--lang": case "--language": o.Language = Next() ?? ""; break;
                 case "--write-icon": o.WriteIconPath = Next() ?? ""; break;
                 case "--ui-demo": o.UiDemo = true; o.UiDemoScene = Next(); break;
+                case "--agent": o.Agent = true; break;
             }
         }
         return o;
@@ -134,6 +138,7 @@ internal static class Program
         if (opts.DriverStatus) return RunDriverStatus(isAdmin);
         if (opts.InstallDriver) return RunInstallDriver(isAdmin);
         if (opts.Internet != null) return RunInternet(opts.Internet, isAdmin);
+        if (opts.Agent) return RunAgent(opts, isAdmin, langFromCli);
 
         var app = new AirBridgeApplication(early?.Theme);
         app.DispatcherUnhandledException += (_, e) =>
@@ -668,6 +673,107 @@ internal static class Program
             if (!IsInstanceRunning()) return 0;
         }
         return 2;
+    }
+
+    // ------------------------------------------------------------------ headless mode
+
+    /// <summary>
+    /// --agent: the watchdog without any window, controlled through the local named pipe of <see cref="AgentServer"/>
+    /// (commands: <see cref="AgentCommands"/>). It holds the same single-instance lock as the app, so the two never run at
+    /// once; "--exit [stop]" ends it, and starting the app normally ends it and opens the app instead.
+    /// </summary>
+    private static int RunAgent(AppOptions opts, bool isAdmin, bool langFromCli)
+    {
+        if (opts.RelaunchFromPid > 0)
+        {
+            try { using var old = Process.GetProcessById(opts.RelaunchFromPid); old.WaitForExit(20000); } catch { }
+        }
+        bool acquired = AcquireSingleInstance(out bool running);
+        for (int i = 0; !acquired && running && opts.RelaunchFromPid > 0 && i < 60; i++)
+        {
+            Thread.Sleep(250);
+            acquired = AcquireSingleInstance(out running);
+        }
+        if (!acquired && running)
+        {
+            WriteLine(Loc.T("dialog.alreadyRunning", AppName));
+            return 1;
+        }
+
+        var store = new SettingsStore();
+        var migrated = MigrateLegacyData(store);
+        Logger.Initialize(store.LogDirectory);
+        var ring = new LogRing();
+        ring.Attach();
+        var settings = store.Load();
+        if (!langFromCli) Loc.SetLanguage(settings.Ui.Language);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Logger.Error("agent: " + (e.ExceptionObject as Exception)?.ToString());
+        TaskScheduler.UnobservedTaskException += (_, e) => { Logger.Debug(Loc.T("ui.logline.unobserved", e.Exception.GetBaseException().Message)); e.SetObserved(); };
+        Logger.Info(Loc.T("ui.logline.started", AppName + " [agent]", MainViewModel.AppVersion, YesNo(isAdmin), store.DataDirectory));
+        LogMigration(migrated, store);
+        if (!isAdmin) Logger.Warn(Loc.T("ui.logline.notAdmin"));
+
+        using var wd = new Watchdog(store, settings, ExePath, isAdmin);
+        wd.EnsureInitialConfig();
+        wd.Notify += n => Logger.Info("[notify " + n.Kind + "] " + n.Title + ": " + n.Text.Replace("\r", "").Replace('\n', ' '));
+
+        // how it ends: stop the hotspot or not, and what to start afterwards (null = nothing)
+        var done = new TaskCompletionSource<(bool Stop, string? NextExe, string NextArgs)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<string?, string?>? reload = null;
+#if DEV_AGENT
+        const bool dev = true;
+        reload = path =>
+        {
+            string exe;
+            try { exe = string.IsNullOrWhiteSpace(path) ? ExePath : Path.GetFullPath(path.Trim().Trim('"')); }
+            catch (Exception ex) { return ex.Message; }
+            if (!File.Exists(exe)) return "file not found: " + exe;
+            done.TrySetResult((false, exe, "--agent"));
+            return null;
+        };
+#else
+        const bool dev = false;
+#endif
+        var commands = new AgentCommands(wd, ring, MainViewModel.AppVersion, dev, stop => done.TrySetResult((stop, null, "")), reload);
+        using var server = new AgentServer(AgentServer.DefaultPipeName, commands.HandleAsync);
+        server.Start();
+
+        if (_exitKeep != null && _exitStop != null)
+        {
+            var handles = new WaitHandle[] { _exitKeep, _exitStop };
+            new Thread(() =>
+            {
+                try { done.TrySetResult((WaitHandle.WaitAny(handles) == 1, null, "")); } catch { }
+            }) { IsBackground = true, Name = "AgentExitListener" }.Start();
+        }
+        if (_showEvent != null)
+        {
+            var show = _showEvent;
+            new Thread(() =>
+            {
+                // the app was started normally: make room for it and open it
+                try { show.WaitOne(); done.TrySetResult((false, ExePath, "")); } catch { }
+            }) { IsBackground = true, Name = "AgentShowListener" }.Start();
+        }
+
+        wd.Start(false);
+        Logger.Info("agent ready: \\\\.\\pipe\\" + AgentServer.DefaultPipeName + (dev ? " (dev)" : ""));
+        var end = done.Task.GetAwaiter().GetResult();
+        Thread.Sleep(300);   // let the answer to "quit" / "reload" go out
+        try { wd.ShutdownAsync(end.Stop).GetAwaiter().GetResult(); } catch (Exception ex) { Logger.Warn("agent shutdown: " + ex.Message); }
+        server.Dispose();
+        Logger.Info(Loc.T("ui.logline.exited"));
+        try { _mutex?.ReleaseMutex(); } catch { }
+        try { _mutex?.Dispose(); } catch { }
+        if (end.NextExe != null)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(end.NextExe, (end.NextArgs + " --relaunch-from " + Environment.ProcessId).Trim()) { UseShellExecute = false });
+            }
+            catch (Exception ex) { Logger.Error("agent: cannot start " + end.NextExe + ": " + ex.Message); }
+        }
+        return 0;
     }
 
     private static int _crashShown;

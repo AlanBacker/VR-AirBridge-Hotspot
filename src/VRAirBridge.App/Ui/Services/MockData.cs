@@ -28,7 +28,14 @@ internal static class MockData
     private const string DemoPassword = "demo-pass-2468";
     private const string UplinkSsid = "HomeWiFi-5G";
 
-    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "pin", "error", "update", "qr", "usbport", "vpn" };
+    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "direct", "channel", "error", "update", "qr", "usbport", "vpn" };
+
+    /// <summary>Scenes of the simple view, rendered at its own (small) window size.</summary>
+    internal static readonly string[] SimpleSceneNames =
+    {
+        "simple-off", "simple-starting", "simple-wait", "simple-on", "simple-direct", "simple-error", "simple-nodriver", "simple-notadmin",
+        "simple-weak", "simple-update", "simple-settings", "simple-qr",
+    };
 
     internal static MockScene Build(string name) => name switch
     {
@@ -36,14 +43,68 @@ internal static class MockData
         "stopped" => Stopped(),
         "running" => Running(lanOnly: false),
         "lanonly" => Running(lanOnly: true),
-        "pin" => Pinned(),
+        "direct" => Direct(),
+        "channel" => ChannelPanel(),
         "error" => Error(),
         "update" => Update(),
         "qr" => Qr(),
         "usbport" => UsbPort(),
         "vpn" => Vpn(),
+        "simple-off" => Simple(name, Stopped(admin: true)),
+        "simple-starting" => Simple(name, Starting()),
+        "simple-wait" => Simple(name, Waiting()),
+        "simple-on" => Simple(name, Running(lanOnly: false)),
+        "simple-direct" => Simple(name, Direct()),
+        "simple-error" => Simple(name, Error()),
+        "simple-nodriver" => Simple(name, Start()),
+        "simple-notadmin" => Simple(name, Stopped()),
+        "simple-weak" => Simple(name, UsbPort()),
+        "simple-update" => Simple(name, Update()),
+        "simple-settings" => Simple(name, Running(lanOnly: false), vm => vm.SimpleSettingsCommand.Execute(null)),
+        "simple-qr" => Simple(name, Qr()),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
     };
+
+    /// <summary>The same state in the simple view.</summary>
+    private static MockScene Simple(string name, MockScene scene, Action<MainViewModel>? setup = null)
+    {
+        scene.Settings.Ui.Simple = true;
+        var inner = scene.Setup;
+        return scene with { Name = name, Setup = setup == null ? inner : vm => { inner?.Invoke(vm); setup(vm); } };
+    }
+
+    /// <summary>"Start hotspot" was just clicked.</summary>
+    private static MockScene Starting()
+    {
+        var s = Settings(setupDone: true);
+        var st = new AppStatus
+        {
+            State = OverallState.Starting,
+            Headline = AppStatus.HeadlineFor(OverallState.Starting),
+            Detail = Loc.T("watchdog.startingHotspot2"),
+            BusyText = Loc.T("watchdog.startingHotspot"),
+            DesiredOn = true,
+            IsAdmin = true,
+            Usb3Wanted = true,   // the default
+            Hotspot = Snapshot(HotspotState.Off, 0),
+            Dongle = Dongle(),
+            Driver = DriverOk(),
+            Dhcp = new DhcpStatus(DhcpProvider.None, Loc.T("dhcp.notRunning"), null),
+            Nat = new NatStatus(NatProvider.None, Loc.T("status.notRunning"), false),
+            Channel = Channel(goChannel: null, uplinkChannel: 36),
+            InternetAllowed = true,
+        };
+        return new MockScene("starting", s, st, true, Log(running: false));
+    }
+
+    /// <summary>The hotspot is on and nothing has joined yet.</summary>
+    private static MockScene Waiting()
+    {
+        var s = Settings(setupDone: true);
+        s.Internet.Allow = false;
+        var st = RunningStatus(s, Array.Empty<ClientRow>(), goChannel: 149, pin: null, lanOnly: true);
+        return new MockScene("waiting", s, st, true, Log(running: true));
+    }
 
     /// <summary>
     /// Layout check: the running dashboard with a log long enough to overflow its list (85 lines, a few of them long
@@ -70,6 +131,7 @@ internal static class MockData
             Headline = AppStatus.HeadlineFor(OverallState.Stopped),
             Detail = Loc.T("watchdog.clickStartHotspotTurnIt"),
             IsAdmin = true,
+            Usb3Wanted = true,   // the default
             Hotspot = Snapshot(HotspotState.Off, 0),
             Driver = drv,
             Hints = new[] { DriverStrings.InlineWarning },
@@ -87,6 +149,7 @@ internal static class MockData
             Headline = AppStatus.HeadlineFor(OverallState.Stopped),
             Detail = Loc.T("watchdog.clickStartHotspotTurnIt"),
             IsAdmin = admin,
+            Usb3Wanted = true,   // the default
             Hints = admin ? Array.Empty<string>() : new[] { Loc.T("watchdog.notRunningAsAdministratorBuilt") }, // what the watchdog reports when not admin
             Hotspot = Snapshot(HotspotState.Off, 0),
             Dongle = Dongle(),
@@ -116,14 +179,24 @@ internal static class MockData
             vm => vm.SecNetwork.IsExpanded = true);
     }
 
-    private static MockScene Pinned()
+    /// <summary>Direct mode chosen in the settings, with a channel of the user's choice (LAN only, as for VR streaming).</summary>
+    private static MockScene Direct()
+    {
+        var s = Settings(setupDone: true);
+        s.Internet.Allow = false;
+        s.Engine = EnginePolicy.Direct;
+        s.Channel.Direct = 149;
+        var st = RunningStatus(s, Clients().Take(1).ToList(), goChannel: 149, pin: null, lanOnly: true, direct: true);
+        return new MockScene("direct", s, st, true, Log(running: true));
+    }
+
+    /// <summary>The channel card in front: the other cards are folded.</summary>
+    private static MockScene ChannelPanel()
     {
         var s = Settings(setupDone: true);
         s.Ui.Advanced = true;
-        s.Channel.PinSsid = UplinkSsid;
-        var pin = new PinStatus(PinPhase.Verified, UplinkSsid, 36, string.Format(ChannelStrings.PinVerified, UplinkSsid, 36));
-        var st = RunningStatus(s, Clients().Take(1).ToList(), goChannel: 36, pin, lanOnly: false);
-        return new MockScene("pin", s, st, true, Log(running: true), vm =>
+        var st = RunningStatus(s, Clients().Take(1).ToList(), goChannel: 36, pin: null, lanOnly: false);
+        return new MockScene("channel", s, st, true, Log(running: true), vm =>
         {
             vm.SecHotspot.IsExpanded = false;
             vm.SecNetwork.IsExpanded = false;
@@ -183,6 +256,7 @@ internal static class MockData
             Detail = Loc.T("watchdog.hotspotUnavailable"),
             DesiredOn = true,
             IsAdmin = true,
+            Usb3Wanted = true,   // the default
             Hotspot = snap,
             Dongle = Dongle(),
             Driver = DriverOk(),
@@ -212,12 +286,13 @@ internal static class MockData
             ShowDebugLog = false,
         };
         s.Ui.SetupDone = setupDone;
+        s.Ui.Simple = false; // the detailed view, unless a scene asks for the simple one (see Simple)
         s.Ui.Language = Loc.Current;
         return s;
     }
 
     private static AppStatus RunningStatus(AppSettings s, IReadOnlyList<ClientRow> clients, int goChannel, PinStatus? pin, bool lanOnly,
-        IReadOnlyList<ClientJoinRecord>? joins = null, RxReport? rx = null)
+        IReadOnlyList<ClientJoinRecord>? joins = null, RxReport? rx = null, bool direct = false)
     {
         int online = clients.Count(c => c.Online);
         var snap = Snapshot(HotspotState.On, online);
@@ -226,9 +301,12 @@ internal static class MockData
         {
             State = OverallState.Running,
             Headline = AppStatus.HeadlineFor(OverallState.Running),
-            Detail = Loc.T("watchdog.nameDevicesConnected", DemoSsid, snap.BandText, online, InternetStrings.StatusText(!lanOnly)),
+            Detail = Loc.T("watchdog.nameDevicesConnected", DemoSsid, snap.BandText, online, InternetStrings.StatusText(!lanOnly)) + (direct ? Loc.T("direct.suffix") : ""),
+            Direct = direct,
+            Engine = EnginePolicy.Normalize(s.Engine),
             DesiredOn = true,
             IsAdmin = true,
+            Usb3Wanted = true,   // the default
             Hotspot = snap,
             Dongle = Dongle(),
             Go = new GoAdapterInfo("Local Area Connection* 12", "Microsoft Wi-Fi Direct Virtual Adapter #2",
@@ -250,6 +328,7 @@ internal static class MockData
             Channel = Channel(goChannel, uplinkChannel: 36),
             Pin = pin ?? new PinStatus(PinPhase.Off, null, null, ChannelStrings.PinOff),
             InternetAllowed = !lanOnly,
+            Usb = new UsbLink(3, true, true, true),
             Hints = rx != null ? new[] { rx.Hint } : Array.Empty<string>(),
             RxWeak = rx?.Compare.Weak == true,
         };

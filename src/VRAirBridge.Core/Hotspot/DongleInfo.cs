@@ -24,6 +24,9 @@ public sealed record DongleInfo(
     /// <summary>MSFT_NetAdapter.State: 3 = 已禁用（见 EffectiveState）</summary>
     public bool IsDisabled => State == 3;
 
+    /// <summary>For <see cref="AdapterControl"/> (enable / disable with verification).</summary>
+    public AdapterRef Ref => new(Name, Guid, PnpId);
+
     /// <summary>
     /// 网卡状态（MSFT_NetAdapter.State 语义，3 = 已禁用）。实测被禁用的 Hyper-V 虚拟网卡 State 仍是 1，
     /// 只有 InterfaceAdminStatus = 2（管理性关闭）能看出来，所以两者合并判断。查询里必须包含这两个字段。
@@ -142,27 +145,5 @@ public sealed record DongleInfo(
         _cachedModeKey = key;
         _cachedMode = mode;
         return mode;
-    }
-
-    /// <summary>启用被禁用的网卡（需要管理员）。</summary>
-    public static bool TryEnable(DongleInfo d)
-    {
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(StdCimv2, new ObjectQuery("SELECT * FROM MSFT_NetAdapter"));
-            foreach (ManagementObject o in searcher.Get())
-            {
-                using (o)
-                {
-                    if (string.Equals(o["InterfaceGuid"] as string, d.Guid, StringComparison.OrdinalIgnoreCase))
-                    {
-                        o.InvokeMethod("Enable", null);
-                        return true;
-                    }
-                }
-            }
-        }
-        catch (Exception ex) { Logger.Warn(Loc.T("dongle.failedEnableDLinkAdapter") + ex.Message); }
-        return false;
     }
 }

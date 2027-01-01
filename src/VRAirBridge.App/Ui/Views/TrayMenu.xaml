@@ -52,7 +52,7 @@
                 <Border Style="{StaticResource Sep}" />
 
                 <Button Style="{StaticResource Item}" Content="{l:T tray.exitKeep}" c:Btn.Icon="{StaticResource I.power}"
-                        Command="{Binding ExitKeepCommand}" />
+                        Command="{Binding ExitKeepCommand}" Visibility="{Binding TrayExitKeepShown, Converter={StaticResource BoolVis}}" />
                 <Button Style="{StaticResource Item}" Content="{l:T tray.exitStop}" c:Btn.Icon="{StaticResource I.power}"
                         Foreground="{DynamicResource B.Bad}" Command="{Binding ExitStopCommand}" />
             </StackPanel>

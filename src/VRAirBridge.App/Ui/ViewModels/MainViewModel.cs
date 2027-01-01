@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using VRAirBridge.App.Ui.Services;
 using VRAirBridge.App.Ui.Theme;
 using VRAirBridge.Core;
+using VRAirBridge.Core.Hotspot;
 using VRAirBridge.Core.Logging;
 using VRAirBridge.Core.Settings;
 using VRAirBridge.Core.SystemSetup;
@@ -74,6 +75,13 @@ public sealed partial class MainViewModel : ObservableObject
             new("WPA3Transition", () => Loc.T("ui.hs.authTransition")),
             new("WPA3", () => Loc.T("ui.hs.authWpa3")),
         };
+        Engines = new ObservableCollection<Choice>
+        {
+            new(EnginePolicy.Auto, () => EngineStrings.Auto),
+            new(EnginePolicy.Windows, () => EngineStrings.Windows),
+            new(EnginePolicy.Direct, () => EngineStrings.Direct),
+        };
+        DirectChannels = new ObservableCollection<Choice>();
 
         Metrics = new ObservableCollection<MetricVm>
         {
@@ -88,7 +96,7 @@ public sealed partial class MainViewModel : ObservableObject
         SettingsTile = new TileVm("I.key-round");
         ConnectTile = new TileVm("I.smartphone");
 
-        SecHotspot = new SectionVm("hotspot", new[] { "ui.sec.hotspot", "ui.hs.ssid", "ui.hs.password", "ui.hs.band", "ui.hs.auth", "ui.hs.apply", "ui.hs.random" });
+        SecHotspot = new SectionVm("hotspot", new[] { "ui.sec.hotspot", "ui.hs.ssid", "ui.hs.password", "ui.hs.band", "ui.hs.auth", "engine.label", "engine.direct", "engine.channelLabel", "ui.hs.apply", "ui.hs.random" });
         SecNetwork = new SectionVm("network", new[] { "ui.sec.network", "ui.net.dhcp", "ui.net.nat", "ui.net.internet", "ui.net.uplink", "ui.net.admin", "internet.checkBox", "ui.net.pool", "ui.net.dns", "ui.net.lease", "ui.net.dhcpMode" });
         SecDriver = new SectionVm("driver", new[] { "ui.sec.driver", "ui.drv.adapter", "ui.drv.connName", "ui.drv.driver", "ui.drv.mode", "ui.drv.status", "ui.drv.bundled", "driver.buttonInstall", "driver.buttonReinstall" });
         SecOptions = new SectionVm("options", new[] { "ui.sec.options", "ui.opt.autostart", "ui.opt.startOnLaunch", "ui.opt.tray", "ui.opt.keep", "ui.opt.appearance", "ui.opt.theme", "ui.opt.themeDark", "ui.opt.themeLight", "ui.opt.language" });
@@ -326,7 +334,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void OnLanguageChanged()
     {
         foreach (var l in Languages) l.Refresh();
-        foreach (var c in Themes.Concat(Bands).Concat(Auths)) c.Refresh();
+        foreach (var c in Themes.Concat(Bands).Concat(Auths).Concat(Engines).Concat(DirectChannels)) c.Refresh();
         _pinItemsKey = "";
         RebuildStaticRows();
         SettingsTile.RefreshSecretTexts();
@@ -351,14 +359,12 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Quietly(() =>
         {
-            EditSsid = _s.Ssid;
-            EditPassword = _s.Password;
-            SelectedBand = Bands.FirstOrDefault(b => string.Equals(b.Value, _s.Band, StringComparison.OrdinalIgnoreCase)) ?? Bands[0];
-            SelectedAuth = Auths.FirstOrDefault(b => string.Equals(b.Value, _s.Auth, StringComparison.OrdinalIgnoreCase)) ?? Auths[0];
+            LoadHotspotEdits();
             OptAutoStart = _s.AutoStart;
             OptStartOnLaunch = _s.StartHotspotOnLaunch;
             OptTray = _s.MinimizeToTray;
             OptKeep = _s.KeepHotspotOnClose;
+            OptUsb3 = _s.Usb3;
             InternetAllowed = _s.Internet.Allow;
             var setting = _langOverride ?? _s.Ui.Language;
             var lang = string.IsNullOrWhiteSpace(setting) || setting.Equals(Loc.Auto, StringComparison.OrdinalIgnoreCase)
@@ -366,6 +372,18 @@ public sealed partial class MainViewModel : ObservableObject
             SelectedLanguage = Languages.FirstOrDefault(l => l.Code == lang) ?? Languages[0];
             SelectedTheme = Themes.FirstOrDefault(t => t.Value == ThemeManager.Normalize(_s.Ui.Theme)) ?? Themes[0];
         });
+    }
+
+    /// <summary>The hotspot fields of the settings (name, password, band, ...) as they are saved: drops what was typed but not applied.</summary>
+    private void LoadHotspotEdits()
+    {
+        EditSsid = _s.Ssid;
+        EditPassword = _s.Password;
+        PasswordRevealed = false;
+        SelectedBand = Bands.FirstOrDefault(b => string.Equals(b.Value, _s.Band, StringComparison.OrdinalIgnoreCase)) ?? Bands[0];
+        SelectedAuth = Auths.FirstOrDefault(b => string.Equals(b.Value, _s.Auth, StringComparison.OrdinalIgnoreCase)) ?? Auths[0];
+        SelectedEngine = Engines.First(e => e.Value == EnginePolicy.Normalize(_s.Engine));
+        FillDirectChannels(_s.Channel.Direct);
     }
 
     // ================================================================== sidebar
@@ -424,9 +442,13 @@ public sealed partial class MainViewModel : ObservableObject
 
     public ObservableCollection<Choice> Bands { get; }
     public ObservableCollection<Choice> Auths { get; }
+    /// <summary>What starts the hotspot: Windows' Mobile hotspot, the direct access point, or automatic.</summary>
+    public ObservableCollection<Choice> Engines { get; }
+    /// <summary>Channels of the direct access point on the chosen band ("0" = automatic).</summary>
+    public ObservableCollection<Choice> DirectChannels { get; }
     private string _editSsid = "", _editPassword = "", _windowsCurrent = "";
     private bool _pwRevealed;
-    private Choice? _band, _auth;
+    private Choice? _band, _auth, _engine, _directChannel;
 
     public string EditSsid { get => _editSsid; set => Set(ref _editSsid, value ?? ""); }
     public string EditPassword { get => _editPassword; set => Set(ref _editPassword, value ?? ""); }
@@ -439,7 +461,38 @@ public sealed partial class MainViewModel : ObservableObject
 
     public string PasswordToggleTip => Loc.T(_pwRevealed ? "ui.hs.hide" : "ui.hs.show");
     public string PasswordToggleIcon => _pwRevealed ? "I.eye-off" : "I.eye";
-    public Choice? SelectedBand { get => _band; set => Set(ref _band, value); }
+    public Choice? SelectedBand
+    {
+        get => _band;
+        set
+        {
+            if (Set(ref _band, value)) OnPropertyChanged(nameof(ShowDirectChannel));
+        }
+    }
+
+    public Choice? SelectedEngine
+    {
+        get => _engine;
+        set { if (Set(ref _engine, value)) OnPropertyChanged(nameof(ShowDirectChannel)); }
+    }
+
+    public Choice? SelectedDirectChannel { get => _directChannel; set => Set(ref _directChannel, value); }
+
+    /// <summary>The channel can only be chosen for the direct access point on 5 GHz (Windows' hotspot picks its own; so does the adapter on 2.4 GHz).</summary>
+    public bool ShowDirectChannel => _engine?.Value == EnginePolicy.Direct && DirectApFormat.BandId(_band?.Value) == DirectApFormat.Band5;
+    /// <summary>The engine choice is offered: only where this Windows has the direct entry points (without them the app uses Windows' hotspot whatever is set).</summary>
+    public bool ShowEngine => DirectAp.Available;
+
+    private void FillDirectChannels(int selected)
+    {
+        var want = new[] { 0 }.Concat(DirectApFormat.Channels5).Select(c => c.ToString()).ToList();
+        if (!DirectChannels.Select(c => c.Value).SequenceEqual(want))
+        {
+            DirectChannels.Clear();
+            foreach (var v in want) DirectChannels.Add(v == "0" ? new Choice(v, () => EngineStrings.ChannelAuto) : new Choice(v, () => v));
+        }
+        SelectedDirectChannel = DirectChannels.FirstOrDefault(c => c.Value == selected.ToString()) ?? DirectChannels[0];
+    }
     public Choice? SelectedAuth { get => _auth; set => Set(ref _auth, value); }
     public string WindowsCurrentText { get => _windowsCurrent; private set => Set(ref _windowsCurrent, value); }
 
@@ -449,6 +502,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void RequestFocusHotspotSettings()
     {
+        if (IsSimple)
+        {
+            OpenSimpleSettings(focusName: true);
+            return;
+        }
         SidebarOpen = true;
         if (_search.Length > 0) SearchText = "";
         SecHotspot.IsExpanded = true;
@@ -484,7 +542,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ------------------------------------------------------------------ options
 
-    private bool _optAutoStart, _optStartOnLaunch, _optTray, _optKeep;
+    private bool _optAutoStart, _optStartOnLaunch, _optTray, _optKeep, _optUsb3;
 
     public bool OptAutoStart
     {
@@ -526,6 +584,17 @@ public sealed partial class MainViewModel : ObservableObject
             if (!Set(ref _optKeep, value) || _quiet) return;
             _s.KeepHotspotOnClose = value;
             Save();
+        }
+    }
+
+    /// <summary>The D-Link as a USB 3 device. Applied by the watchdog (the adapter restarts), which also switches it off by itself when USB 3 does not hold.</summary>
+    public bool OptUsb3
+    {
+        get => _optUsb3;
+        set
+        {
+            if (!Set(ref _optUsb3, value) || _quiet) return;
+            Later(() => _ = ToggleUsb3Async(value));
         }
     }
 
@@ -587,7 +656,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ================================================================== tray
 
-    private bool _trayCanStart = true, _trayCanStop;
+    private bool _trayCanStart = true, _trayCanStop, _trayExitKeepShown = true;
+    /// <summary>"Exit (hotspot stays on)" is offered: not while the hotspot runs in direct mode, where it ends with the app.</summary>
+    public bool TrayExitKeepShown { get => _trayExitKeepShown; private set => Set(ref _trayExitKeepShown, value); }
     public bool TrayCanStart { get => _trayCanStart; private set => Set(ref _trayCanStart, value); }
     public bool TrayCanStop { get => _trayCanStop; private set => Set(ref _trayCanStop, value); }
     public ICommand TrayStartCommand { get; }
@@ -611,6 +682,7 @@ public sealed partial class MainViewModel : ObservableObject
         _logTimer?.Stop();
         _updateTimer?.Stop();
         Headline = Loc.T(stopHotspot ? "ui.exitingStop" : "ui.exiting");
+        ShowHeadline = true;
         IsBusy = true;
         CanStart = CanStop = false;
     }

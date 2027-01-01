@@ -12,10 +12,12 @@ public sealed record WlanAdapter(string Name, string Description, string Guid, s
 {
     public bool IsDisabled => State == 3;
     public bool IsConnected => MediaConnectState == 1;
+    public AdapterRef Ref => new(Name, Guid, PnpId);
 }
 
 /// <summary>把 Wi-Fi Direct 挪到 D-Link 的结果。</summary>
-public sealed record WfdMoveResult(bool Ok, bool WentOffline, double Seconds, IReadOnlyList<string> Paused);
+/// <param name="DongleEnabled">false = the D-Link ended up disabled and could not be enabled again (the caller must say so).</param>
+public sealed record WfdMoveResult(bool Ok, bool WentOffline, double Seconds, IReadOnlyList<string> Paused, bool DongleEnabled = true);
 
 /// <summary>
 /// 热点只能开在 Wi-Fi Direct 虚拟网卡上，而 Windows 只把 Wi-Fi Direct 交给一块物理无线网卡，每次开机给谁不固定。
@@ -86,19 +88,22 @@ public static class WfdRole
         bool offline = pause.Any(a => a.IsConnected);
         busy(offline ? Loc.T("wfd.busyOffline") : Loc.T("wfd.busy"));
         var paused = new List<WlanAdapter>();
+        bool dongleEnabled = true;
         try
         {
             foreach (var a in pause)
             {
                 Logger.Info(Loc.T("wfd.pausing", a.Name, a.Description));
-                if (SetEnabled(a.Guid, a.Name, false)) paused.Add(a);
+                if ((await AdapterControl.SetEnabledAsync(a.Ref, false)).Ok) paused.Add(a);
             }
             if (paused.Count > 0) await Task.Delay(1500, CancellationToken.None);
 
             Logger.Info(Loc.T("wfd.restartingDongle"));
-            SetEnabled(dongle.Guid, dongle.Name, false);
-            await Task.Delay(3000, CancellationToken.None);
-            SetEnabled(dongle.Guid, dongle.Name, true);
+            var off = await AdapterControl.SetEnabledAsync(dongle.Ref, false);
+            // not Ok = the D-Link is re-enumerating right now or refused: do not wait for a disable that never happened
+            if (off.Ok) await Task.Delay(3000, CancellationToken.None);
+            else Logger.Warn(Loc.T("wfd.dongleBusy", off.Trace));
+            dongleEnabled = await EnsureDongleEnabledAsync(dongle);
             for (int i = 0; i < 25 && !DongleHasWfd(dongle); i++)
                 await Task.Delay(1000, CancellationToken.None);
         }
@@ -109,13 +114,33 @@ public static class WfdRole
             foreach (var a in paused)
             {
                 Logger.Info(Loc.T("wfd.resuming", a.Name));
-                SetEnabled(a.Guid, a.Name, true);
+                var on = await AdapterControl.SetEnabledAsync(a.Ref, true);
+                if (!on.Ok) Logger.Error(Loc.T("wfd.resumeFailed", a.Name, on.Trace));
             }
         }
         bool ok = DongleHasWfd(dongle);
+        // whatever happened above, the D-Link must not be left disabled
+        if (!ok) dongleEnabled = await EnsureDongleEnabledAsync(dongle);
         if (paused.Any(a => a.IsConnected)) await WaitOnlineAsync(paused.Where(a => a.IsConnected).ToList(), ct);
         sw.Stop();
-        return new WfdMoveResult(ok, offline && paused.Count > 0, sw.Elapsed.TotalSeconds, paused.Select(a => a.Name).ToList());
+        return new WfdMoveResult(ok, offline && paused.Count > 0, sw.Elapsed.TotalSeconds, paused.Select(a => a.Name).ToList(), dongleEnabled);
+    }
+
+    /// <summary>
+    /// Enables the D-Link and checks it. A D-Link that is away for the moment (re-enumerating) is waited for up to 20 s first.
+    /// Returns false only when it is there and still disabled.
+    /// </summary>
+    public static async Task<bool> EnsureDongleEnabledAsync(DongleInfo dongle)
+    {
+        var r = await AdapterControl.SetEnabledAsync(dongle.Ref, true);
+        for (int i = 0; i < 20 && r.Method == "gone"; i++)
+        {
+            await Task.Delay(1000, CancellationToken.None);
+            r = await AdapterControl.SetEnabledAsync(dongle.Ref, true);
+        }
+        if (r.Ok || r.Method == "gone") return true;   // gone = unplugged: nothing to enable, the watchdog reports that itself
+        Logger.Error(Loc.T("wfd.dongleStillDisabled", r.Trace));
+        return false;
     }
 
     /// <summary>等启用回来的网卡重新连上网（有 IPv4 网关），最多 45 秒。</summary>
@@ -140,24 +165,5 @@ public static class WfdRole
             try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { return; }
         }
         Logger.Warn(Loc.T("wfd.notBackOnline", string.Join(", ", adapters.Select(a => a.Name))));
-    }
-
-    /// <summary>启用 / 停用网卡：先用 WMI（快），失败再用 PowerShell 的 Enable/Disable-NetAdapter。</summary>
-    private static bool SetEnabled(string guid, string name, bool enable)
-    {
-        try
-        {
-            using var s = new ManagementObjectSearcher(StdCimv2, new ObjectQuery("SELECT * FROM MSFT_NetAdapter"));
-            foreach (ManagementObject o in s.Get())
-                using (o)
-                {
-                    if (!string.Equals(o["InterfaceGuid"] as string, guid, StringComparison.OrdinalIgnoreCase)) continue;
-                    var rc = o.InvokeMethod(enable ? "Enable" : "Disable", null);
-                    if (Convert.ToUInt32(rc ?? 1u) == 0) return true;
-                    break;
-                }
-        }
-        catch (Exception ex) { Logger.Debug("MSFT_NetAdapter." + (enable ? "Enable" : "Disable") + ": " + ex.Message); }
-        return IcsRepair.SetAdapterEnabled(name, enable);
     }
 }

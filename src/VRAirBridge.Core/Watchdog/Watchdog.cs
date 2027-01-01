@@ -55,6 +55,55 @@ public sealed class Watchdog : IDisposable
     private bool _rxChecked;
     private RxReport? _rx;
 
+    // ---- start gating and recovery (see StartPolicy)
+    private DateTime? _wfdMovedAt;
+    private DateTime? _dongleEnabledAt;
+    private DateTime? _icsRestartedAt;
+    private int _radioOffRetries;
+    private int _wentOff;
+    private int _enableFailures;
+    private DateTime _enableRetryAt = DateTime.MinValue;
+    /// <summary>Why a start is being held back although nothing failed ("the adapter is not ready yet"); shown instead of an error.</summary>
+    private string? _waitNote;
+    private int _notReadyRounds;
+
+    // ---- Windows' sharing driver is stuck half unloaded (see IcsNatDriver): no hotspot stays on until Windows was restarted
+    private readonly IcsNatDriverWatch _icsNat = new();
+
+    // ---- direct access point (see DirectAp): by choice, or instead of Windows' hotspot while its sharing driver is stuck
+    private readonly DirectClients _directClients = new();
+    /// <summary>The direct access point is used because Windows' connection sharing is stuck (setting "auto").</summary>
+    private bool _directFallback;
+    /// <summary>That was said already (once per "start hotspot").</summary>
+    private bool _directFallbackSaid;
+    /// <summary>Once per run: an access point the last run left on the air was looked for.</summary>
+    private bool _leftoverChecked;
+
+    // ---- the D-Link keeps restarting by itself (see DongleFlap): nothing may touch it until it was cut from power
+    private readonly DongleFlap _flap = new();
+    private bool _flapHold;
+    private bool _flapDisabled;
+    private bool _flapAway;
+    private DateTime _flapHoldAt;
+    private DateTime? _flapArrival;
+    /// <summary>The app switched the D-Link off while it was held; it must not stay off when the hotspot is not wanted.</summary>
+    private bool _reenableAfterHold;
+    private AdapterRef? _dongleRef;
+    /// <summary>Once per arrival of the D-Link: its saved Wi-Fi networks are set to "connect manually".</summary>
+    private bool _guardDone;
+    /// <summary>Text key of what is shown while the D-Link is held.</summary>
+    private string _flapKey = "usb.restartLoop";
+
+    // ---- USB 2.0 / USB 3 (see UsbModePolicy): the start waits until the adapter has settled in the mode the user chose
+    private DateTime? _usbWaitSince;
+    private string? _usbWaitLogged;
+    private string? _usbNote;
+    /// <summary>Until then the adapter may be away for a few seconds: its driver is switching the USB mode.</summary>
+    private DateTime _usbSwitchUntil = DateTime.MinValue;
+    private bool UsbSwitching => DateTime.UtcNow < _usbSwitchUntil;
+    /// <summary>Restarts that count as "it keeps restarting": fewer while the app itself asked for USB 3.</summary>
+    private int FlapNeed => _s.Usb3 ? DongleFlap.RestartsUsb3 : DongleFlap.Restarts;
+
     // 驱动
     private DriverState _driver = new(DriverStateKind.DongleNotPresent);
     private DriverStateKind? _lastDriverKind;
@@ -116,6 +165,11 @@ public sealed class Watchdog : IDisposable
         _pin.Notice += text => Raise(NotifyKind.Warning, ChannelStrings.NotifyTitle, text);
         _hc.Pin = _pin;
         _dhcp.LeaseChanged += OnLeaseChanged;
+        // the direct access point lives in this process: remember on disk that it runs, and stop it when the process dies of an error
+        try { _hc.Direct.MarkerPath = Path.Combine(store.DataDirectory, SettingsStore.DirectMarkerFileName); } catch { }
+        try { _directResumePath = Path.Combine(store.DataDirectory, SettingsStore.DirectResumeFileName); } catch { }
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => _hc.Direct.StopIfIdle();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => _hc.Direct.StopIfIdle();
     }
 
     /// <summary>用户希望热点开着（点了“启动”或设置了启动时自动开）。</summary>
@@ -164,9 +218,19 @@ public sealed class Watchdog : IDisposable
         SaveSettings();
     }
 
+    private readonly string? _directResumePath;
+
     public void Start(bool hotspotOnLaunch)
     {
         if (_loop != null) return;
+        // An instance that exited moments ago "leaving the hotspot on" (update, reinstall, restart with administrator
+        // rights) had a direct access point, which ended with it: start it again. Windows' own hotspot simply stayed on.
+        var boot = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        if (DirectResume.Take(_directResumePath, DateTime.UtcNow, boot) && !hotspotOnLaunch)
+        {
+            hotspotOnLaunch = true;
+            Logger.Info(Loc.T("direct.resuming"));
+        }
         try
         {
             var snap = _hc.GetSnapshot();
@@ -174,6 +238,9 @@ public sealed class Watchdog : IDisposable
             if (snap.State == HotspotState.On && !hotspotOnLaunch) Logger.Info(Loc.T("watchdog.hotspotAlreadyRunningWatchdogTakes"));
         }
         catch { DesiredOn = hotspotOnLaunch; }
+
+        // channel pinning is what resets the D-Link (see ChannelPin.Available): a saved setting is cleared, with a notice
+        if (!ChannelPin.Available && (_s.Channel.PinSsid ?? "").Trim().Length > 0) _pin.DisableForGood(ChannelStrings.PinResetsAdapter);
 
         if (_isAdmin)
         {
@@ -219,8 +286,15 @@ public sealed class Watchdog : IDisposable
         var dongle = DongleInfo.Find();
         // 告诉热点控制器哪块是 D-Link：它绝不能被当作上行（拔掉时保留上次的，避免误判）
         if (dongle != null) _hc.SetDongle(dongle.Guid, dongle.Mac);
+        if (dongle != null && !string.IsNullOrEmpty(dongle.PnpId)) _dongleRef = dongle.Ref;
+        await TrackFlapAsync(dongle, now, ct);
         TrackDongle(dongle);
         TrackDriver(dongle);
+        if (!_leftoverChecked)
+        {
+            _leftoverChecked = true;
+            try { _hc.ClearLeftoverDirect(); } catch (Exception ex) { Logger.Debug("leftover: " + ex.Message); }
+        }
         var snap = _hc.GetSnapshot();
         bool on = snap.State == HotspotState.On;
 
@@ -276,18 +350,43 @@ public sealed class Watchdog : IDisposable
                 ? (_driver.Kind == DriverStateKind.PresentNoDriver
                     ? DriverStrings.StartNeedsDriver
                     : Loc.T("watchdog.dLinkDwaF18Adapter"))
-                : dongle.IsDisabled ? Loc.T("watchdog.dLinkAdapterDisabledDevice") : null;
-            if (dongle != null && dongle.IsDisabled && _isAdmin)
+                : null;
+            // A start of Windows' hotspot with the sharing driver stuck only switches the D-Link on and off: Windows ends it
+            // a second later. The direct access point does not use that driver, so "auto" starts that one instead.
+            bool natWait = false;
+            if (_flapHold) problem = Loc.T(_flapKey);
+            else if (dongle == null && UsbSwitching) { problem = null; natWait = true; }   // away for a moment: its driver switches the USB mode
+            else
             {
-                Logger.Warn(Loc.T("watchdog.dLinkAdapterDisabledEnabling"));
-                if (DongleInfo.TryEnable(dongle)) { await Task.Delay(3000, ct); dongle = DongleInfo.Find(); problem = dongle == null || dongle.IsDisabled ? problem : null; }
+                bool stuck = false;
+                if (!EnginePolicy.AlwaysDirect(_s.Engine))
+                {
+                    if (_isAdmin && _icsNat.Update(IcsNatDriver.Probe(), DateTime.UtcNow)) stuck = true;
+                    else if (_icsNat.Pending) natWait = true;
+                }
+                var engine = EnginePolicy.Choose(_s.Engine, stuck);
+                if (engine == HotspotEngine.Direct && !DirectAp.Available) engine = HotspotEngine.Windows;
+                _hc.Engine = engine;
+                _directFallback = stuck && engine == HotspotEngine.Direct;
+                if (stuck && engine != HotspotEngine.Direct) problem = StuckText();
+                else if (!natWait && dongle != null && dongle.IsDisabled)
+                {
+                    problem = await EnableDongleAsync(dongle, ct);
+                    if (problem == null) dongle = DongleInfo.Find() ?? dongle;
+                }
+                if (_directFallback && problem == null && dongle != null && !_directFallbackSaid)
+                {
+                    _directFallbackSaid = true;
+                    Logger.Warn(Loc.T("direct.fallback"));
+                    Raise(NotifyKind.Warning, Loc.T("direct.fallbackTitle"), Loc.T("direct.fallback"));
+                }
             }
             if (problem != null)
             {
                 if (_lastDongleProblem != problem) { _lastDongleProblem = problem; Logger.Error(problem); Raise(NotifyKind.Error, Loc.T("watchdog.cannotStartHotspot"), problem); }
                 _lastError = problem;
             }
-            else if (now >= _nextRetry)
+            else if (!natWait && DateTime.UtcNow >= _nextRetry)
             {
                 _lastDongleProblem = null;
                 await TryStartAsync(dongle!, ct);
@@ -316,7 +415,8 @@ public sealed class Watchdog : IDisposable
             }
         }
 
-        if (on && go != null && goOnDongle == false && !_wrongAdapterHandled)
+        // never while the D-Link is restarting by itself: switching adapters then only makes it worse
+        if (on && go != null && goOnDongle == false && !_wrongAdapterHandled && !_flapHold && _flap.Count(DateTime.UtcNow) == 0)
         {
             _wrongAdapterHandled = true;
             await HandleWrongAdapterAsync(go, dongle!, ct);
@@ -326,8 +426,13 @@ public sealed class Watchdog : IDisposable
 
         if (on && go != null && !go.HasUsableIp)
         {
-            _goNoIpSince ??= now;
-            if (now - _goNoIpSince > TimeSpan.FromSeconds(12) && _isAdmin && !_goIpFallbackDone)
+            // The time now, not the time this round began: starting the hotspot can take 20 s inside one round, and the
+            // address was then set a second after the start, while ICS was still setting the adapter up (2026-12-19).
+            var t = DateTime.UtcNow;
+            _goNoIpSince ??= t;
+            // nobody else gives the direct access point's adapter an address: no reason to wait for Windows' sharing
+            double wait = _hc.DirectActive ? Math.Min(3, StartPolicy.GoIpFallbackSeconds) : StartPolicy.GoIpFallbackSeconds;
+            if ((t - _goNoIpSince.Value).TotalSeconds > wait && _isAdmin && !_goIpFallbackDone)
             {
                 _goIpFallbackDone = true;
                 AssignGoIpFallback(go);
@@ -338,7 +443,8 @@ public sealed class Watchdog : IDisposable
 
         // ---- DHCP / NAT
         var uplink = NetworkInfo.GetUplink(snap.UplinkAdapterId);
-        var dhcpSt = _dhcp.Reconcile(go, uplink, on, _isAdmin);
+        bool direct = on && _hc.DirectActive;
+        var dhcpSt = _dhcp.Reconcile(go, uplink, on, _isAdmin, direct);
         var natSt = on && go != null
             ? _nat.Reconcile(go, uplink, dhcpSt.Provider == DhcpProvider.Ics, _isAdmin)
             : new NatStatus(NatProvider.None, Loc.T("watchdog.notRunning"), false);
@@ -351,6 +457,15 @@ public sealed class Watchdog : IDisposable
         }
 
         // ---- 设备列表
+        // the direct access point has no device list of its own: who shows signs of life on its network is connected
+        if (direct)
+        {
+            var present = go?.Ip != null && go.Mask != null && go.HasUsableIp
+                ? _directClients.Update(go.Ip, go.Mask, _dhcp.Leases.All(), IpHelper.GetNeighbors(go.IfIndex), DateTime.UtcNow)
+                : new List<TetheringClientInfo>();
+            snap = snap with { Clients = present, ClientCount = present.Count };
+        }
+        else if (!on) _directClients.Reset();
         var rows = UpdateClients(snap, go, now);
 
         // ---- 加入过程诊断（密码 / 握手后断开 / 拿不到 IP / 反复重连）
@@ -397,20 +512,11 @@ public sealed class Watchdog : IDisposable
             try { await _hc.StopAsync(ct); }   // StopAsync 会断开 D-Link 的连接、恢复跃点数
             catch (Exception ex) when (ex is not OperationCanceledException) { Logger.Warn(Loc.T("watchdog.failedStopHotspotDuringFallback") + ex.Message); _pin.Release(Loc.T("watchdog.fallback")); }
             _pin.Suppress(ssid, ChannelStrings.PinFallback);
-            await Task.Delay(2000, ct);
-            try
-            {
-                await _hc.StartAsync(_s, ct);
-                Logger.Ok(Loc.T("watchdog.hotspotRestartedWithoutPin"));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // 绝不让热点就这么关着：交给看门狗按退避重试
-                DesiredOn = true;
-                _lastError = ex is HotspotException ? ex.Message : Loc.T("watchdog.hotspotFailedStart") + ex.Message;
-                _nextRetry = DateTime.UtcNow;
-                Logger.Error(Loc.T("watchdog.failedRestartHotspotAfterFallback", _lastError));
-            }
+            // Not started here: dropping the D-Link's connection can make it re-enumerate (USB mode switch), so the next
+            // round starts the hotspot through the normal path, which waits until the adapter has settled.
+            DesiredOn = true;
+            _lastState = HotspotState.Off;   // stopped on purpose: not "stopped unexpectedly"
+            _nextRetry = DateTime.UtcNow.AddSeconds(2);
             _beacon = null;
             _beaconDueAt = DateTime.UtcNow.AddSeconds(8);
             _wrongAdapterHandled = false;
@@ -433,20 +539,285 @@ public sealed class Watchdog : IDisposable
             _rxChecked = false;
             _rx = null;
             _wrongAdapterHandled = false;
+            _guardDone = false;
         }
         else if (!has) _dongleSince = null;
         if (_hadDongle == true && !has)
         {
-            Logger.Error(Loc.T("watchdog.dLinkAdapterWasUnplugged"));
-            Raise(NotifyKind.Error, Loc.T("watchdog.dLinkAdapterDroppedOut"), Loc.T("watchdog.dLinkDwaF18Not"));
+            // while it is held for restarting by itself, its coming and going was already explained;
+            // while its driver switches the USB mode it is away for a few seconds, as announced
+            if (!_flapHold && !UsbSwitching)
+            {
+                Logger.Error(Loc.T("watchdog.dLinkAdapterWasUnplugged"));
+                Raise(NotifyKind.Error, Loc.T("watchdog.dLinkAdapterDroppedOut"), Loc.T("watchdog.dLinkDwaF18Not"));
+            }
+            // It left shortly after it joined the pinned network: that connection is what resets it (the driver's USB mode
+            // switch). Pinning is switched off for good, otherwise every start ends the same way.
+            if (_pin.SecondsSincePinned is double pinned && pinned < 90) _pin.DisableForGood(ChannelStrings.PinResetsAdapter);
         }
         else if (_hadDongle == false && has)
         {
-            Logger.Ok(Loc.T("watchdog.dLinkAdapterDetected"));
+            if (!_flapHold && !UsbSwitching) Logger.Ok(Loc.T("watchdog.dLinkAdapterDetected"));
             _nextRetry = DateTime.MinValue;
             _failures = 0;
+            _radioOffRetries = 0;
+            _notReadyRounds = 0;
         }
         _hadDongle = has;
+    }
+
+    /// <summary>The D-Link was found restarting by itself and is held (no start, no switching) until it was re-plugged.</summary>
+    public bool DongleHeld => _flapHold;
+
+    /// <summary>Windows' sharing driver was found stuck (see <see cref="IcsNatDriver"/>): starts are held until Windows was restarted.</summary>
+    public bool SharingDriverStuck => _icsNat.Stuck;
+
+    /// <summary>
+    /// Sees a D-Link that restarts by itself over and over (<see cref="DongleFlap"/>) and then stops everything that touches
+    /// it: no hotspot start, no adapter switching. With administrator rights the adapter is switched off, the only thing
+    /// that ends the restarts (2026-12-24: several hundred of them in half an hour); it is switched back on when it was
+    /// unplugged and plugged back in, or when the user clicks Start.
+    /// </summary>
+    private async Task TrackFlapAsync(DongleInfo? dongle, DateTime now, CancellationToken ct)
+    {
+        var pnp = _dongleRef?.PnpId;
+        if (string.IsNullOrEmpty(pnp)) return;
+        DateTime? arrival = AdapterControl.LastArrivalUtc(pnp);   // null = not on the bus right now
+
+        if (!_flapHold)
+        {
+            if (_reenableAfterHold && dongle != null)
+            {
+                // when the hotspot is wanted the start switches it back on; otherwise that is done here
+                _reenableAfterHold = false;
+                if (dongle.IsDisabled && !DesiredOn) await EnableDongleAsync(dongle, ct);
+            }
+            if (_flap.Note(arrival, now, FlapNeed)) await EnterFlapHoldAsync(pnp, now, ct);
+            return;
+        }
+
+        bool back;
+        if (_flapDisabled)
+        {
+            // switched off, so it is quiet now. Re-plugged = it was away and is back, or it arrived anew.
+            if ((now - _flapHoldAt).TotalSeconds < 8) { _flapArrival = arrival ?? _flapArrival; return; }
+            if (arrival == null) { _flapAway = true; return; }
+            back = _flapAway || (_flapArrival is DateTime a && arrival > a);
+        }
+        else
+        {
+            // could not switch it off: wait until it has been there without a restart for a while
+            _flap.Note(arrival, now);
+            back = arrival != null && _flap.Count(now) == 0 && AdapterControl.IsStarted(pnp);
+        }
+        if (!back) return;
+
+        bool wasOff = _flapDisabled;
+        _flapHold = false;
+        _flapDisabled = false;
+        _flapAway = false;
+        _flap.Reset();
+        _flap.NoteOwnRestart(now);
+        if (_lastError == _lastDongleProblem) _lastError = null;
+        _lastDongleProblem = null;
+        _nextRetry = DateTime.MinValue;
+        _failures = 0;
+        _notReadyRounds = 0;
+        _guardDone = false;
+        Logger.Ok(Loc.T(wasOff ? "usb.replugged" : "usb.recovered"));
+        _reenableAfterHold = wasOff;   // done by the next round, when Windows lists the adapter again
+    }
+
+    private async Task EnterFlapHoldAsync(string pnp, DateTime now, CancellationToken ct, bool debug = false)
+    {
+        // asked for USB 3 and it keeps restarting: this socket does not hold USB 3 (2026-12-24: back every 13.6 s)
+        bool usb3 = _s.Usb3 && !debug;
+        _flapKey = usb3 ? "usb.usb3Loop" : "usb.restartLoop";
+        _flapHold = true;
+        _flapHoldAt = now;
+        _flapAway = false;
+        _flapDisabled = false;
+        _waitNote = null;
+        _usbSwitchUntil = DateTime.MinValue;
+        _lastDongleProblem = Loc.T(_flapKey);
+        _lastError = _lastDongleProblem;
+        Logger.Error(_lastDongleProblem);
+        Raise(NotifyKind.Error, Loc.T("usb.restartLoopTitle"), _lastDongleProblem);
+        if (_isAdmin && _dongleRef != null)
+        {
+            PublishBusy(Loc.T("usb.restartLoopStopping"));
+            try
+            {
+                // it is only there for a moment at a time: try until the "disabled" mark sticks
+                for (int i = 0; i < 10 && !AdapterControl.IsDisabled(pnp); i++)
+                {
+                    var r = await AdapterControl.SetEnabledAsync(_dongleRef, false);
+                    await Task.Delay(r.Method == "gone" ? 700 : 1500, ct);
+                }
+                _flapDisabled = AdapterControl.IsDisabled(pnp);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Logger.Debug("restart loop, disable: " + ex.Message); }
+            finally { _busy = null; }
+            Logger.Write(_flapDisabled ? LogLevel.Info : LogLevel.Warn, Loc.T(_flapDisabled ? "usb.restartLoopDisabled" : "usb.restartLoopNotDisabled"));
+        }
+        // back to USB 2.0, so that the adapter works again once it was re-plugged
+        if (usb3) Usb3GiveUp(_dongleRef?.Guid);
+        _flapArrival = AdapterControl.LastArrivalUtc(pnp);
+    }
+
+    /// <summary>USB 3 does not hold: the setting goes back to USB 2.0 and so does the driver (it applies when the adapter next starts).</summary>
+    private void Usb3GiveUp(string? guid)
+    {
+        _s.Usb3 = false;
+        _usbWaitSince = null;
+        _usbWaitLogged = null;
+        if (_isAdmin && !string.IsNullOrEmpty(guid))
+        {
+            var err = UsbModeControl.Set(guid, UsbModeControl.Usb2);
+            if (err == null) _s.Revert.UsbModeLockedFor = guid;
+            else Logger.Debug("usb mode: " + err);
+        }
+        SaveSettings();
+        Logger.Warn(Loc.T("usb.usb3SwitchedOff"));
+    }
+
+    /// <summary>Debug agent: restarts counted right now, held, switched off by the app.</summary>
+    public (int Restarts, bool Held, bool SwitchedOff) FlapState => (_flap.Count(DateTime.UtcNow), _flapHold, _flapDisabled);
+
+    /// <summary>Debug agent: holds the D-Link as if it had just been found restarting by itself. false = no D-Link seen yet.</summary>
+    public Task<bool> DebugHoldAsync(bool asUsb3Loop = false) => RunOpAsync("debug: hold", async () =>
+    {
+        _dongleRef ??= DongleInfo.Find()?.Ref;
+        if (string.IsNullOrEmpty(_dongleRef?.PnpId)) return false;
+        await EnterFlapHoldAsync(_dongleRef.PnpId, DateTime.UtcNow, CancellationToken.None, debug: !asUsb3Loop);
+        return true;
+    });
+
+    /// <summary>
+    /// Once per arrival of the D-Link, before the hotspot starts: the adapter must never join a Wi-Fi network by itself
+    /// (see <see cref="DongleGuard"/>).
+    /// </summary>
+    private void GuardDongle(DongleInfo dongle)
+    {
+        if (_guardDone || !_isAdmin) return;
+        _guardDone = true;
+        try
+        {
+            if (Guid.TryParse(dongle.Guid, out var g))
+            {
+                var changed = DongleGuard.MakeProfilesManual(g, out var failed);
+                foreach (var name in changed)
+                {
+                    Logger.Info(Loc.T("guard.profileManual", name));
+                    var entry = dongle.Guid + "|" + name;
+                    if (!_s.Revert.DongleProfilesMadeManual.Contains(entry)) _s.Revert.DongleProfilesMadeManual.Add(entry);
+                }
+                if (changed.Count > 0) SaveSettings();
+                if (failed.Count > 0) Logger.Warn(Loc.T("guard.profileManualFailed", string.Join(", ", failed)));
+                if (DongleGuard.ClientOf(g) is string ssid)
+                {
+                    Logger.Warn(Loc.T("guard.connectedAsClient", ssid));
+                    Raise(NotifyKind.Warning, ChannelStrings.NotifyTitle, Loc.T("guard.connectedAsClient", ssid));
+                }
+            }
+        }
+        catch (Exception ex) { Logger.Debug("dongle guard: " + ex.Message); }
+    }
+
+    private static bool SameAdapter(string a, string b) =>
+        a.Length > 0 && string.Equals(a.Trim('{', '}'), b.Trim('{', '}'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Switches the D-Link off and on again, so that its driver reads its settings anew.</summary>
+    private async Task RestartDongleAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        _flap.NoteOwnRestart(DateTime.UtcNow);
+        _usbSwitchUntil = DateTime.UtcNow.AddSeconds(45);
+        try
+        {
+            await AdapterControl.SetEnabledAsync(dongle.Ref, false);
+            await Task.Delay(1500, ct);
+            var r = await AdapterControl.SetEnabledAsync(dongle.Ref, true);
+            if (!r.Ok) Logger.Warn(Loc.T("dongle.failedEnableDLinkAdapter") + r.Trace);
+        }
+        finally
+        {
+            _flap.NoteOwnRestart(DateTime.UtcNow);
+            _dongleEnabledAt = DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>
+    /// Before every start: the D-Link's driver is told the USB mode the user chose, and the start waits until the adapter
+    /// has settled in it (see <see cref="UsbModePolicy"/>). false = not now, the next round goes on.
+    /// </summary>
+    private async Task<bool> EnsureUsbModeAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        if (!_isAdmin) return true;
+        var st = UsbModeControl.Read(dongle.Guid);
+        if (st == null) return true;
+        var link = UsbModeControl.Link(dongle.PnpId);
+        var plan = UsbModePolicy.Plan(_s.Usb3, st.Mode, SameAdapter(_s.Revert.UsbModeLockedFor, dongle.Guid), link);
+
+        if (plan.Note == null) _usbNote = null;
+        else if (_usbNote != plan.Note)
+        {
+            _usbNote = plan.Note;
+            Logger.Info(Loc.T(plan.Note));   // USB 3 is the default: a USB 2.0 socket is not worth a notification
+        }
+        if (plan.Write != null)
+        {
+            var err = UsbModeControl.Set(dongle.Guid, plan.Write);
+            if (err != null) { Logger.Debug("usb mode: " + err); return true; }
+            _s.Revert.UsbModeLockedFor = dongle.Guid;
+            SaveSettings();
+            Logger.Info(Loc.T(plan.Write == UsbModeControl.Usb3 ? "usb.modeUsb3" : "usb.modeLocked"));
+        }
+        if (plan.RestartAdapter)
+        {
+            PublishBusy(Loc.T(plan.Write == UsbModeControl.Usb3 ? "usb.switchingToUsb3" : "usb.switchingToUsb2"));
+            await RestartDongleAsync(dongle, ct);
+            _usbWaitSince = DateTime.UtcNow;
+        }
+        if (plan.Target == null)
+        {
+            _usbWaitSince = null;
+            _usbWaitLogged = null;
+            return true;
+        }
+
+        var now = DateTime.UtcNow;
+        _usbWaitSince ??= now;
+        var ready = plan.RestartAdapter
+            ? UsbReady.Wait
+            : UsbModePolicy.Ready(plan.Target, link, AdapterControl.IsStarted(dongle.PnpId), AdapterControl.LastArrivalUtc(dongle.PnpId), _usbWaitSince.Value, now);
+        switch (ready)
+        {
+            case UsbReady.Go:
+                if (_usbWaitLogged != null) Logger.Ok(Loc.T(plan.Target == UsbModeControl.Usb3 ? "usb.nowUsb3" : "usb.nowUsb2"));
+                _usbWaitSince = null;
+                _usbWaitLogged = null;
+                _usbSwitchUntil = DateTime.MinValue;
+                _waitNote = null;
+                return true;
+            case UsbReady.GiveUp:
+                // told "USB 3" and it never got there: back to USB 2.0 before the driver switches in the middle of a session
+                Logger.Warn(Loc.T("usb.usb3NoSwitch"));
+                Raise(NotifyKind.Warning, Loc.T("usb.modeTitle"), Loc.T("usb.usb3NoSwitch"));
+                Usb3GiveUp(dongle.Guid);
+                PublishBusy(Loc.T("usb.switchingToUsb2"));
+                await RestartDongleAsync(dongle, ct);
+                _nextRetry = DateTime.UtcNow.AddSeconds(2);
+                return false;
+            default:
+                var note = Loc.T(plan.Target == UsbModeControl.Usb3 ? "usb.waitingUsb3" : "usb.waitingUsb2");
+                if (_usbWaitLogged != plan.Target) { _usbWaitLogged = plan.Target; Logger.Info(note); }
+                // the adapter leaves the bus for a few seconds when the driver switches
+                if (DateTime.UtcNow.AddSeconds(15) > _usbSwitchUntil) _usbSwitchUntil = DateTime.UtcNow.AddSeconds(15);
+                _waitNote = note;
+                _lastError = null;
+                _nextRetry = now.AddSeconds(2);
+                return false;
+        }
     }
 
     private async Task TryStartAsync(DongleInfo dongle, CancellationToken ct)
@@ -455,28 +826,180 @@ public sealed class Watchdog : IDisposable
         PublishBusy(Loc.T("watchdog.startingHotspot"));
         try
         {
+            if (!await WaitSettledAsync(dongle, ct)) return;   // the D-Link left meanwhile: the next round deals with it
+            GuardDongle(dongle);
+            if (!await EnsureUsbModeAsync(dongle, ct)) return;   // switching the USB mode: the next round goes on
             await PrepareDongleAsync(dongle, ct);
+            if (!await WaitSettledAsync(dongle, ct)) return;
             PublishBusy(Loc.T("watchdog.startingHotspot"));
             await _hc.StartAsync(_s, ct);
+            // "Success" is not enough: with a crashed ICS service the hotspot is off again within two seconds
+            if (!await StartPolicy.StaysOnAsync(_hc.StateQuiet, ms => Task.Delay(ms, ct)))
+                throw new HotspotException(Loc.T("watchdog.hotspotWentOffRightAway")) { WentOff = true };
             _lastError = null;
+            _waitNote = null;
+            _radioOffRetries = 0;
+            _notReadyRounds = 0;
+            _wentOff = 0;
             Logger.Ok(Loc.T("watchdog.hotspotStarted"));
             _beacon = null;
             _beaconDueAt = DateTime.UtcNow.AddSeconds(8);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _failures++;
-            int delay = Backoff(_failures);
-            _nextRetry = DateTime.UtcNow.AddSeconds(delay);
-            _lastError = ex is HotspotException ? ex.Message : Loc.T("watchdog.hotspotFailedStart") + ex.Message;
-            Logger.Error(Loc.T("watchdog.attemptRetryingS", _lastError, _failures, delay));
-            if (_failures == 1 || _failures % 5 == 0) Raise(NotifyKind.Error, Loc.T("watchdog.hotspotFailedStart2"), Loc.T("watchdog.retryingAutomaticallyS", _lastError, delay));
+            await OnStartFailedAsync(ex, dongle, ct);
         }
         finally
         {
             _starting = false;
             _busy = null;
         }
+    }
+
+    /// <summary>When the D-Link last arrived: plugged in, re-enumerated or enabled (the latest of what Windows and this app saw).</summary>
+    private DateTime? DongleArrivedUtc(DongleInfo dongle)
+    {
+        DateTime? t = AdapterControl.LastArrivalUtc(dongle.PnpId);
+        foreach (var x in new[] { _dongleSince == DateTime.MinValue ? null : _dongleSince, _dongleEnabledAt })
+            if (x is DateTime v && (t == null || v > t)) t = v;
+        return t;
+    }
+
+    /// <summary>
+    /// Waits until the hotspot may be started (the D-Link has been there for a while, adapters were not just switched,
+    /// ICS is not just starting; see <see cref="StartPolicy"/>). false = the D-Link is not there right now, nothing was started.
+    /// </summary>
+    private async Task<bool> WaitSettledAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        for (int round = 0; round < 8; round++)
+        {
+            if (_flap.Note(AdapterControl.LastArrivalUtc(dongle.PnpId), DateTime.UtcNow, FlapNeed)) return false;   // it keeps restarting: the next round holds it
+            if (!DongleRunning(dongle))
+            {
+                // quiet and bounded: after about a minute of "not ready" the start is tried anyway, and fails properly if it must
+                if (++_notReadyRounds > 15) return true;
+                if (_notReadyRounds == 1) Logger.Info(Loc.T("watchdog.dongleNotReadyWaiting"));
+                _waitNote = Loc.T("watchdog.dongleNotReadyWaiting");
+                _lastError = null;
+                _nextRetry = DateTime.UtcNow.AddSeconds(2);
+                return false;
+            }
+            var ics = IcsHealth.Read();
+            DateTime? icsAt = ics.Running ? ics.StartedUtc : null;
+            if (_icsRestartedAt is DateTime r && (icsAt == null || r > icsAt)) icsAt = r;
+            double wait = ics.Pending ? 1 : StartPolicy.WaitBeforeStart(DateTime.UtcNow, DongleArrivedUtc(dongle), _wfdMovedAt, icsAt);
+            if (wait <= 0) return true;
+            if (round == 0 && wait >= 1) Logger.Info(Loc.T("watchdog.waitingAdapterReadyLog", Math.Ceiling(wait).ToString("0")));
+            PublishBusy(Loc.T("watchdog.waitingAdapterReady"));
+            // waited in slices, so that a D-Link that restarts by itself is counted here and not a minute later
+            for (var until = DateTime.UtcNow.AddSeconds(Math.Min(wait, 10)); DateTime.UtcNow < until;)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Clamp((until - DateTime.UtcNow).TotalSeconds, 0.05, 1)), ct);
+                if (_flap.Note(AdapterControl.LastArrivalUtc(dongle.PnpId), DateTime.UtcNow, FlapNeed)) return false;
+            }
+        }
+        return true;   // waited long enough: try
+    }
+
+    /// <summary>The D-Link's device exists and its driver runs (while it re-enumerates, Windows may still list the adapter).</summary>
+    private static bool DongleRunning(DongleInfo dongle) =>
+        string.IsNullOrEmpty(dongle.PnpId) ? DongleInfo.Find() is { IsDisabled: false } : AdapterControl.IsStarted(dongle.PnpId);
+
+    private async Task OnStartFailedAsync(Exception ex, DongleInfo dongle, CancellationToken ct)
+    {
+        var he = ex as HotspotException;
+        var msg = he != null ? ex.Message : Loc.T("watchdog.hotspotFailedStart") + ex.Message;
+        var now = DateTime.UtcNow;
+
+        // The D-Link disappeared while starting (re-enumerated, unplugged, reset by channel pinning):
+        // wait for it to come back; nothing is wrong with the hotspot itself, so this does not count as a failed attempt.
+        if (he?.DongleLost == true || !DongleRunning(dongle))
+        {
+            _lastError = null;
+            _waitNote = Loc.T("watchdog.dongleNotReadyWaiting");
+            _nextRetry = now.AddSeconds(3);
+            Logger.Warn(Loc.T("watchdog.dongleLeftWhileStarting", msg));
+            return;
+        }
+        // "Wi-Fi radio off" right after the D-Link arrived or Wi-Fi Direct was moved means "not ready yet" (2026-12-12:
+        // two of these, then the hotspot came up by itself): try again quietly a few times.
+        if (he?.RadioOff == true && StartPolicy.IsRadioOffTransient(now, DongleArrivedUtc(dongle), _wfdMovedAt, _radioOffRetries))
+        {
+            _radioOffRetries++;
+            _lastError = null;
+            _waitNote = Loc.T("watchdog.adapterNotReadyYet");
+            _nextRetry = now.AddSeconds(5);
+            Logger.Info(Loc.T("watchdog.adapterNotReadyRetry", 5));
+            return;
+        }
+
+        _failures++;
+        _waitNote = null;
+        if (he?.WentOff == true)
+        {
+            _wentOff++;
+            try { await RecoverIcsAsync(ct); }
+            catch (Exception e) when (e is not OperationCanceledException) { Logger.Debug("ics recovery: " + e.Message); }
+        }
+        int delay = Backoff(_failures);
+        _nextRetry = DateTime.UtcNow.AddSeconds(delay);
+        _lastError = msg;
+        Logger.Error(Loc.T("watchdog.attemptRetryingS", _lastError, _failures, delay));
+        if (_failures == 1 || _failures % 5 == 0) Raise(NotifyKind.Error, Loc.T("watchdog.hotspotFailedStart2"), Loc.T("watchdog.retryingAutomaticallyS", _lastError, delay));
+    }
+
+    /// <summary>
+    /// The start reported success but the hotspot was off again within seconds: the ICS service (SharedAccess) has crashed
+    /// or is stuck. Not running → start it now (Windows itself restarts it only after two minutes). Running, but the hotspot
+    /// went off twice in a row → restart it. The next start then waits until the service has settled.
+    /// </summary>
+    private async Task RecoverIcsAsync(CancellationToken ct)
+    {
+        if (_hc.Engine == HotspotEngine.Direct) return;   // the direct access point does not involve the ICS service
+        var ics = IcsHealth.Read();
+        Logger.Warn(Loc.T("watchdog.icsAfterWentOff", ics.StateText));
+        if (!_isAdmin || ics.Pending) return;
+        if (ics.Running && _wentOff < 2) return;
+        if (_icsRestartedAt is DateTime last && (DateTime.UtcNow - last).TotalSeconds < StartPolicy.IcsRestartMinSeconds) return;
+        PublishBusy(Loc.T("watchdog.restartingIcs"));
+        Logger.Info(Loc.T("ics.restartingIcsServiceSharedaccess"));
+        if (ics.Running)
+        {
+            await ServiceUtil.StopReliablyAsync(IcsHealth.Service);
+            await Task.Delay(1500, ct);
+        }
+        bool started = await ServiceUtil.StartAsync(IcsHealth.Service);
+        _icsRestartedAt = DateTime.UtcNow;
+        Logger.Write(started ? LogLevel.Ok : LogLevel.Warn, Loc.T(started ? "ics.icsServiceRestarted" : "ics.icsServiceIsnTRunning"));
+    }
+
+    /// <summary>
+    /// The D-Link is disabled: enables it (device level included) and checks the result. Returns null when it is enabled,
+    /// otherwise what to tell the user. A failed attempt is repeated after 8, 15, 30, then every 60 seconds.
+    /// </summary>
+    private async Task<string?> EnableDongleAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        if (!_isAdmin) return Loc.T("watchdog.dLinkAdapterDisabledDevice");
+        if (DateTime.UtcNow < _enableRetryAt) return Loc.T("watchdog.dongleEnableFailed");
+        Logger.Warn(Loc.T("watchdog.dLinkAdapterDisabledEnabling"));
+        PublishBusy(Loc.T("watchdog.dLinkAdapterDisabledEnabling"));
+        AdapterToggleResult r;
+        _flap.NoteOwnRestart(DateTime.UtcNow);
+        try { r = await AdapterControl.SetEnabledAsync(dongle.Ref, true); }
+        finally { _busy = null; _flap.NoteOwnRestart(DateTime.UtcNow); }
+        if (r.Ok)
+        {
+            _enableFailures = 0;
+            _enableRetryAt = DateTime.MinValue;
+            _dongleEnabledAt = DateTime.UtcNow;
+            Logger.Ok(Loc.T("watchdog.dongleEnabled", r.Method));
+            return null;
+        }
+        if (r.Method == "gone") return Loc.T("watchdog.dLinkDwaF18Adapter");
+        _enableFailures++;
+        _enableRetryAt = DateTime.UtcNow.AddSeconds(StartPolicy.EnableRetrySeconds(_enableFailures));
+        Logger.Warn(Loc.T("dongle.failedEnableDLinkAdapter") + r.Trace);
+        return Loc.T("watchdog.dongleEnableFailed");
     }
 
     // ================================================================ 热点开错网卡
@@ -503,7 +1026,7 @@ public sealed class Watchdog : IDisposable
         if (others.All(o => WfdRole.WfdPorts(o.PnpId) == 0))
         {
             // 谁都没拿到：D-Link 可能刚插上、Wi-Fi Direct 还没出来，等到插上满 20 秒
-            while (!WfdRole.DongleHasWfd(dongle) && DateTime.UtcNow - (_dongleSince ?? DateTime.MinValue) < TimeSpan.FromSeconds(20))
+            while (!WfdRole.DongleHasWfd(dongle) && DateTime.UtcNow - (DongleArrivedUtc(dongle) ?? DateTime.MinValue) < TimeSpan.FromSeconds(20))
                 await Task.Delay(1000, ct);
             if (WfdRole.DongleHasWfd(dongle)) return;
         }
@@ -515,14 +1038,20 @@ public sealed class Watchdog : IDisposable
     private async Task<bool> MoveWfdAsync(DongleInfo dongle, CancellationToken ct)
     {
         _wfdTried = true;
-        var r = await WfdRole.MoveToDongleAsync(dongle, PublishBusy, ct);
+        _flap.NoteOwnRestart(DateTime.UtcNow);
+        WfdMoveResult r;
+        try { r = await WfdRole.MoveToDongleAsync(dongle, PublishBusy, ct); }
+        finally { _flap.NoteOwnRestart(DateTime.UtcNow); }
+        _wfdMovedAt = DateTime.UtcNow;   // adapters were switched off and on: the next start waits a moment
         if (r.Ok)
         {
             Logger.Ok(Loc.T("wfd.moved", r.Seconds.ToString("0")));
             return true;
         }
-        Logger.Error(Loc.T("wfd.moveFailed"));
-        Raise(NotifyKind.Warning, Loc.T("watchdog.hotspotNotDLink"), Loc.T("wfd.moveFailed"));
+        // replugging does not help a D-Link that is disabled in Device Manager, so that case gets its own advice
+        var why = r.DongleEnabled ? Loc.T("wfd.moveFailed") : Loc.T("watchdog.dongleEnableFailed");
+        Logger.Error(why);
+        Raise(NotifyKind.Warning, Loc.T("watchdog.hotspotNotDLink"), why);
         return false;
     }
 
@@ -540,7 +1069,11 @@ public sealed class Watchdog : IDisposable
         try
         {
             await _hc.StopAsync(ct);
-            if (move) await MoveWfdAsync(dongle, ct);
+            if (move)
+            {
+                await MoveWfdAsync(dongle, ct);
+                await Task.Delay(TimeSpan.FromSeconds(StartPolicy.SettleAfterMoveSeconds), ct);
+            }
             else await Task.Delay(3000, ct);
             PublishBusy(Loc.T("watchdog.startingHotspot"));
             await _hc.StartAsync(_s, ct);
@@ -725,6 +1258,10 @@ public sealed class Watchdog : IDisposable
             hints.Add(Loc.T("sharing.hint", left.Text()));
         if (goOnDongle == false)
             hints.Add(Loc.T("watchdog.hotspotRunningNotDLink", go?.Description));
+        if (snap.State == HotspotState.On && _hc.DirectActive && _directFallback)
+            hints.Add(Loc.T("direct.hintFallback"));
+        if (snap.State == HotspotState.On && _hc.DirectActive && !DirectApFormat.AuthSupported(_s.Auth))
+            hints.Add(Loc.T("direct.wpa2Only"));
         if (_rx?.Compare.Weak == true)
             hints.Add(_rx.Hint);
         if (snap.CapabilityProblem != null && snap.State != HotspotState.On)
@@ -930,9 +1467,13 @@ public sealed class Watchdog : IDisposable
         {
             state = OverallState.Running;
             int n = rows.Count(r => r.Online);
-            detail = Loc.T("watchdog.nameDevicesConnected", snap.Ssid, snap.BandText ?? "?", n, InternetStrings.StatusText(_s.Internet.Allow)) + (DesiredOn ? "" : Loc.T("watchdog.notStartedByApp"));
+            detail = Loc.T("watchdog.nameDevicesConnected", snap.Ssid, snap.BandText ?? "?", n, InternetStrings.StatusText(_s.Internet.Allow))
+                + (_hc.DirectActive ? Loc.T("direct.suffix") : "") + (DesiredOn ? "" : Loc.T("watchdog.notStartedByApp"));
         }
+        else if (_flapHold) { state = OverallState.Error; detail = Loc.T(_flapKey); }
+        else if (DesiredOn && _icsNat.Stuck && (EnginePolicy.Choose(_s.Engine, true) != HotspotEngine.Direct || !DirectAp.Available)) { state = OverallState.Error; detail = StuckText(); }
         else if (!DesiredOn) { state = OverallState.Stopped; detail = Loc.T("watchdog.clickStartHotspotTurnIt"); }
+        else if (_waitNote != null && (dongle != null ? !dongle.IsDisabled : UsbSwitching)) { state = OverallState.Starting; detail = _waitNote; }
         else if (_failures > 0 && dongle != null && !dongle.IsDisabled)
         {
             state = OverallState.Retrying;
@@ -973,6 +1514,11 @@ public sealed class Watchdog : IDisposable
             Pin = _pin.Status,
             InternetAllowed = _s.Internet.Allow,
             RxWeak = _rx?.Compare.Weak == true,
+            Usb3Wanted = _s.Usb3,
+            Usb = dongle == null ? null : UsbModeControl.Link(dongle.PnpId),
+            Direct = on && _hc.DirectActive,
+            DirectFallback = on && _hc.DirectActive && _directFallback,
+            Engine = EnginePolicy.Normalize(_s.Engine),
         };
         lock (_statusLock) _status = st;
         try { StatusChanged?.Invoke(st); } catch { }
@@ -991,7 +1537,7 @@ public sealed class Watchdog : IDisposable
                 Hotspot = o.Hotspot, Dongle = o.Dongle, Go = o.Go, GoOnDongle = o.GoOnDongle, Beacon = o.Beacon, BeaconNote = o.BeaconNote,
                 BeaconRunning = o.BeaconRunning, Dhcp = o.Dhcp, Nat = o.Nat, UplinkName = o.UplinkName, Clients = o.Clients, Joins = o.Joins, Hints = o.Hints,
                 RetryInSeconds = o.RetryInSeconds, Driver = _driver, Channel = ChannelInfo.Last, Pin = _pin.Status, InternetAllowed = _s.Internet.Allow,
-                RxWeak = o.RxWeak,
+                RxWeak = o.RxWeak, Usb3Wanted = _s.Usb3, Usb = o.Usb, Direct = o.Direct, DirectFallback = o.DirectFallback, Engine = o.Engine,
             };
             _status = cur;
         }
@@ -1011,14 +1557,40 @@ public sealed class Watchdog : IDisposable
         try
         {
             PublishBusy(busy);
+            _flap.NoteOwnRestart(DateTime.UtcNow);   // repairs, driver installs and debug commands restart adapters themselves
             return await body();
         }
         finally
         {
+            _flap.NoteOwnRestart(DateTime.UtcNow);
             _busy = null;
             _op.Release();
             Wake();
         }
+    }
+
+    /// <summary>Internal state for the debug agent and the diagnostics.</summary>
+    public sealed record DebugInfo(int Failures, double RetryInSeconds, string? LastError, bool Starting, string? Busy, bool WfdTried,
+        DateTime? DongleArrivedUtc, DateTime? WfdMovedUtc, DateTime? IcsRestartedUtc, int RadioOffRetries, int WentOff, int EnableFailures);
+
+    public DebugInfo Debug
+    {
+        get
+        {
+            var d = Status.Dongle;
+            return new DebugInfo(_failures, Math.Max(0, (_nextRetry - DateTime.UtcNow).TotalSeconds), _lastError, _starting, _busy, _wfdTried,
+                d == null ? null : DongleArrivedUtc(d), _wfdMovedAt, _icsRestartedAt, _radioOffRetries, _wentOff, _enableFailures);
+        }
+    }
+
+    /// <summary>Debug agent: runs something while the watchdog is held (one operation at a time, like every user action).</summary>
+    public Task<T> RunExclusiveAsync<T>(string busy, Func<Task<T>> body) => RunOpAsync(busy, body);
+
+    /// <summary>Debug agent: marks that adapters were just switched / ICS just restarted, so the next start waits.</summary>
+    public void NoteDisturbance(bool wfdMoved = false, bool icsRestarted = false)
+    {
+        if (wfdMoved) _wfdMovedAt = DateTime.UtcNow;
+        if (icsRestarted) _icsRestartedAt = DateTime.UtcNow;
     }
 
     /// <summary>acceptedVpn = VPN adapters the user was warned about in the start dialog and chose to start anyway.</summary>
@@ -1036,6 +1608,19 @@ public sealed class Watchdog : IDisposable
         _nextRetry = DateTime.MinValue;
         _lastError = null;
         _lastDongleProblem = null;
+        _waitNote = null;
+        _radioOffRetries = 0;
+        _notReadyRounds = 0;
+        _wentOff = 0;
+        _enableFailures = 0;
+        _enableRetryAt = DateTime.MinValue;
+        // held because it kept restarting: the user wants another try (it is switched back on by the next round)
+        _flapHold = false;
+        _flapDisabled = false;
+        _flapAway = false;
+        _flap.Reset();
+        _guardDone = false;
+        _directFallbackSaid = false;
         Logger.Info(Loc.T("watchdog.userClickedStartHotspot"));
         Wake();
         await Task.CompletedTask;
@@ -1052,24 +1637,58 @@ public sealed class Watchdog : IDisposable
         return true;
     });
 
-    /// <summary>保存并应用热点名/密码/频段/加密。返回错误说明，成功返回 null。</summary>
-    public Task<string?> ApplyHotspotSettingsAsync(string ssid, string password, string band, string auth) => RunOpAsync<string?>(Loc.T("watchdog.applyingHotspotSettings"), async () =>
+    /// <summary>
+    /// 保存并应用热点名/密码/频段/加密。返回错误说明，成功返回 null。
+    /// engine / directChannel (null = unchanged): what starts the hotspot (auto | windows | direct) and the direct access
+    /// point's channel (0 = the driver's choice). A running hotspot is restarted when anything it runs with changed.
+    /// </summary>
+    public Task<string?> ApplyHotspotSettingsAsync(string ssid, string password, string band, string auth, string? engine = null, int? directChannel = null) =>
+        RunOpAsync<string?>(Loc.T("watchdog.applyingHotspotSettings"), async () =>
     {
         var err = AppSettings.Validate(ssid, password);
         if (err != null) return err;
         var oldPw = _s.Password;
+        var before = (_s.Ssid, _s.Password, _s.Band, _s.Auth, EnginePolicy.Normalize(_s.Engine), _s.Channel.Direct);
         _s.Ssid = ssid.Trim();
         _s.Password = password;
         _s.Band = band;
         _s.Auth = auth;
+        if (engine != null) _s.Engine = EnginePolicy.Normalize(engine);
+        // kept also while 2.4 GHz is chosen (it is simply not used there): the choice is back when 5 GHz is
+        _s.Channel.Direct = DirectApFormat.ChannelFor(DirectApFormat.Band5, directChannel ?? _s.Channel.Direct);
         Logger.RegisterSecret(password);
         if (oldPw != password) Logger.ForgetSecret(oldPw);
+        bool saved = before != (_s.Ssid, _s.Password, _s.Band, _s.Auth, EnginePolicy.Normalize(_s.Engine), _s.Channel.Direct);
         SaveSettings();
+        if (before.Item5 != EnginePolicy.Normalize(_s.Engine) || before.Item6 != _s.Channel.Direct)
+            Logger.Info(Loc.T("direct.engineSet", EngineStrings.Name(_s.Engine), _s.Channel.Direct > 0 ? _s.Channel.Direct.ToString() : Loc.T("direct.channelAuto")));
         try
         {
-            bool changed = await _hc.ApplyConfigAsync(_s);
-            if (!changed) { Logger.Info(Loc.T("watchdog.hotspotSettingsUnchanged")); return null; }
-            Logger.Ok(Loc.T("watchdog.hotspotSettingsSavedWindowsMobile"));
+            bool changed = await LeaveOtherEngineAsync();
+            if (changed && _hc.Engine == HotspotEngine.Windows)
+            {
+                // Windows' hotspot is started by the watchdog's own round: it looks at Windows' sharing first (a start
+                // with the sharing driver stuck is switched off again a second later) and waits for the adapter to settle
+                _nextRetry = DateTime.MinValue;
+                Wake();
+                return null;
+            }
+            if (!changed) changed = await _hc.ApplyConfigAsync(_s);
+            if (!changed)
+            {
+                if (!saved) Logger.Info(Loc.T("watchdog.hotspotSettingsUnchanged"));
+                else if (!DesiredOn) Logger.Info(Loc.T("direct.savedForNextStart"));
+                if (saved) { _nextRetry = DateTime.MinValue; Wake(); }
+                return null;
+            }
+            if (!_hc.DirectActive && _hc.Engine != HotspotEngine.Direct) Logger.Ok(Loc.T("watchdog.hotspotSettingsSavedWindowsMobile"));
+            // Windows' hotspot with its sharing driver stuck would be switched off again a second later: the next round says so instead
+            if (DesiredOn && _hc.Engine == HotspotEngine.Windows && _icsNat.Stuck)
+            {
+                _nextRetry = DateTime.MinValue;
+                Wake();
+                return null;
+            }
             if (DesiredOn)
             {
                 await _hc.StartAsync(_s);
@@ -1082,9 +1701,66 @@ public sealed class Watchdog : IDisposable
         catch (Exception ex)
         {
             Logger.Error(Loc.T("watchdog.failedApplyHotspotSettings") + ex.Message);
+            _nextRetry = DateTime.MinValue;
+            Wake();
             return ex.Message;
         }
     });
+
+    /// <summary>
+    /// What is said when Windows' hotspot cannot be used because the sharing driver is stuck. With the engine set to
+    /// "Windows Mobile hotspot" by hand there is a way out that needs no restart, so it is named.
+    /// </summary>
+    private static string StuckText() =>
+        Loc.T("ics.natDriverStuck") + (DirectAp.Available ? Loc.T("ics.natDriverStuckTryDirect") : "");
+
+    /// <summary>The engine a start would use right now (the direct one also while Windows' sharing driver is stuck).</summary>
+    private HotspotEngine WantedEngine()
+    {
+        var e = EnginePolicy.Choose(_s.Engine, _icsNat.Stuck);
+        return e == HotspotEngine.Direct && !DirectAp.Available ? HotspotEngine.Windows : e;
+    }
+
+    /// <summary>
+    /// The hotspot this app keeps on runs on the other engine than the settings ask for now: stops it and switches.
+    /// Returns whether it did (the caller starts the hotspot again).
+    /// </summary>
+    private async Task<bool> LeaveOtherEngineAsync()
+    {
+        var want = WantedEngine();
+        // "fallback" = direct only because Windows' sharing is stuck; kept right also when the setting alone changed
+        bool fallback = want == HotspotEngine.Direct && !EnginePolicy.AlwaysDirect(_s.Engine);
+        if (!DesiredOn || _hc.StateQuiet() != HotspotState.On)
+        {
+            _hc.Engine = want;
+            _directFallback = fallback;
+            return false;
+        }
+        if ((want == HotspotEngine.Direct) == _hc.DirectActive)
+        {
+            _directFallback = fallback;
+            return false;
+        }
+        Logger.Info(Loc.T("direct.switching", EngineStrings.Name(want == HotspotEngine.Direct ? EnginePolicy.Direct : EnginePolicy.Windows)));
+        _dhcp.StopServer(Loc.T("direct.applying"));
+        await _hc.StopAsync();
+        // stopped on purpose: the next round must not report "the hotspot stopped unexpectedly"
+        _lastState = HotspotState.Off;
+        _onSince = null;
+        _beacon = null;
+        _beaconNote = null;
+        await Task.Delay(1500);
+        _hc.Engine = want;
+        _directFallback = fallback;
+        return true;
+    }
+
+    /// <summary>The engine and direct channel alone (the other hotspot settings stay as they are).</summary>
+    public Task<string?> SetEngineAsync(string engine, int? directChannel = null) =>
+        ApplyHotspotSettingsAsync(_s.Ssid, _s.Password, _s.Band, _s.Auth, engine, directChannel);
+
+    /// <summary>Test builds only: the direct access point uses this name and passphrase instead of the settings (null = the settings again).</summary>
+    public void SetDirectOverride((string Ssid, string Passphrase)? o) => _hc.DirectOverride = o;
 
     /// <summary>
     /// 允许 / 禁止连接的设备访问互联网（internet.allow），立即生效，不重开热点：
@@ -1113,7 +1789,7 @@ public sealed class Watchdog : IDisposable
         var dongle = DongleInfo.Find();
         var go = NetworkInfo.FindGoAdapter(dongle?.Mac);
         var uplink = NetworkInfo.GetUplink(snap.UplinkAdapterId);
-        var dhcpSt = _dhcp.Reconcile(go, uplink, on, _isAdmin);
+        var dhcpSt = _dhcp.Reconcile(go, uplink, on, _isAdmin, on && _hc.DirectActive);
         var natSt = go != null || !allow
             ? _nat.Reconcile(go, uplink, dhcpSt.Provider == DhcpProvider.Ics, _isAdmin)
             : new NatStatus(NatProvider.None, Loc.T("watchdog.hotspotAdapterIsnTReady"), false);
@@ -1125,10 +1801,47 @@ public sealed class Watchdog : IDisposable
         return (ok, msg);
     });
 
+    /// <summary>
+    /// The "USB 3 mode" setting. The adapter restarts when its USB mode changes, so a running hotspot is stopped properly
+    /// first (never cut off: that is what can leave Windows' sharing driver stuck); the watchdog starts it again afterwards.
+    /// </summary>
+    public Task<(bool Ok, string Message)> SetUsb3Async(bool usb3) => RunOpAsync(Loc.T(usb3 ? "usb.switchingToUsb3" : "usb.switchingToUsb2"), async () =>
+    {
+        if (!_isAdmin) return (false, Loc.T("usb.needAdmin"));
+        bool changed = _s.Usb3 != usb3;
+        _s.Usb3 = usb3;
+        SaveSettings();
+        _usbNote = null;
+        _usbWaitSince = null;
+        _usbWaitLogged = null;
+        if (changed) Logger.Info(Loc.T(usb3 ? "usb.settingOn" : "usb.settingOff"));
+        var dongle = DongleInfo.Find();
+        if (dongle == null || dongle.IsDisabled || UsbModeControl.Read(dongle.Guid) is not UsbModeState st) return (true, Loc.T("usb.savedForNextStart"));
+        var link = UsbModeControl.Link(dongle.PnpId);
+        var plan = UsbModePolicy.Plan(usb3, st.Mode, SameAdapter(_s.Revert.UsbModeLockedFor, dongle.Guid), link);
+        if (plan.Note != null) return (false, Loc.T(plan.Note));
+        if (!plan.RestartAdapter) return (true, Loc.T(usb3 && link is { SuperSpeed: true } ? "usb.alreadyUsb3" : "usb.savedForNextStart"));
+        bool wasOn = _hc.GetSnapshot().State == HotspotState.On;
+        if (wasOn)
+        {
+            _dhcp.StopServer(Loc.T("usb.modeTitle"));
+            try { await _hc.StopAsync(); }
+            catch (Exception ex) { Logger.Error(Loc.T("watchdog.failedStopHotspot") + ex.Message); return (false, Loc.T("watchdog.failedStopHotspot") + ex.Message); }
+            _lastState = HotspotState.Off;   // stopped on purpose: not "stopped unexpectedly"
+            _onSince = null;
+            _beacon = null;
+            _beaconNote = null;
+        }
+        await EnsureUsbModeAsync(dongle, CancellationToken.None);
+        _nextRetry = DateTime.UtcNow.AddSeconds(2);
+        return (true, Loc.T(usb3 ? "usb.appliedUsb3" : "usb.appliedUsb2") + (wasOn || DesiredOn ? Loc.T("usb.hotspotBackSoon") : ""));
+    });
+
     /// <summary>设置“钉住到网络（实验）”。空 = 不钉住（立即断开 D-Link 的钉住连接，热点不动）；否则下次启动热点时生效。</summary>
     public Task<string> SetPinSsidAsync(string? ssid) => RunOpAsync(Loc.T("watchdog.savingChannelSettings"), async () =>
     {
         ssid = (ssid ?? "").Trim();
+        if (!ChannelPin.Available && ssid.Length > 0) return ChannelStrings.PinResetsAdapter;
         var old = (_s.Channel.PinSsid ?? "").Trim();
         _s.Channel.PinSsid = ssid;
         SaveSettings();
@@ -1182,6 +1895,9 @@ public sealed class Watchdog : IDisposable
         await Task.Delay(2000);
         // 2–4
         report.AddRange(await IcsRepair.RepairIcsAsync(_s, SaveSettings, confirm));
+        // ICS just restarted: starting the hotspot within a second or two crashed the service (2026-12-19)
+        _icsRestartedAt = DateTime.UtcNow;
+        await Task.Delay(TimeSpan.FromSeconds(StartPolicy.SettleAfterIcsStartSeconds));
         // 5. 开热点
         DesiredOn = true;
         _failures = 0;
@@ -1238,8 +1954,15 @@ public sealed class Watchdog : IDisposable
         try { if (_loop != null) await _loop.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
         try { _joinMonitor?.Dispose(); } catch { }
         _dhcp.StopServer(Loc.T("watchdog.appExiting"));
-        if (stopHotspot)
+        if (stopHotspot || _hc.DirectActive)
         {
+            // the direct access point lives inside this app: it cannot stay on, so it is at least taken down cleanly
+            if (!stopHotspot)
+            {
+                Logger.Info(Loc.T("direct.exitStops"));
+                // an instance that starts within moments (update, reinstall, restart with administrator rights) starts it again
+                if (DesiredOn) DirectResume.Write(_directResumePath, DateTime.UtcNow);
+            }
             try { await _hc.StopAsync().WaitAsync(TimeSpan.FromSeconds(20)); } catch (Exception ex) { Logger.Warn(Loc.T("watchdog.failedStopHotspotExit") + ex.Message); }
         }
         else Logger.Info(Loc.T("watchdog.appExitingHotspotStays"));

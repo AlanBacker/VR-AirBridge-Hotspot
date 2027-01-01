@@ -90,6 +90,25 @@
                         <ComboBox ItemsSource="{Binding Auths}" SelectedItem="{Binding SelectedAuth}" DisplayMemberPath="Text"
                                   AutomationProperties.Name="{l:T ui.hs.auth}" />
 
+                        <!-- only where this Windows has the direct entry points: without them there is nothing to choose -->
+                        <StackPanel Visibility="{Binding ShowEngine, Converter={StaticResource BoolVis}}">
+                            <DockPanel Margin="0,10,0,4">
+                                <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" ToolTip="{l:T engine.tooltip}" />
+                                <TextBlock Text="{l:T engine.label}" Foreground="{DynamicResource B.TextDim}" TextWrapping="Wrap" />
+                            </DockPanel>
+                            <ComboBox ItemsSource="{Binding Engines}" SelectedItem="{Binding SelectedEngine}" DisplayMemberPath="Text"
+                                      ToolTip="{l:T engine.tooltip}" AutomationProperties.Name="{l:T engine.label}" />
+
+                            <StackPanel Visibility="{Binding ShowDirectChannel, Converter={StaticResource BoolVis}}">
+                                <DockPanel Margin="0,10,0,4">
+                                    <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" ToolTip="{l:T engine.channelTooltip}" />
+                                    <TextBlock Text="{l:T engine.channelLabel}" Foreground="{DynamicResource B.TextDim}" TextWrapping="Wrap" />
+                                </DockPanel>
+                                <ComboBox ItemsSource="{Binding DirectChannels}" SelectedItem="{Binding SelectedDirectChannel}" DisplayMemberPath="Text"
+                                          ToolTip="{l:T engine.channelTooltip}" AutomationProperties.Name="{l:T engine.channelLabel}" />
+                            </StackPanel>
+                        </StackPanel>
+
                         <TextBlock Margin="0,8,0,0" Text="{Binding WindowsCurrentText, Converter={StaticResource Disp}}" Style="{StaticResource T.Dim}" FontSize="11"
                                    Visibility="{Binding WindowsCurrentText, Converter={StaticResource EmptyVis}}" />
 
@@ -170,6 +189,13 @@
                             <DockPanel HorizontalAlignment="Left">
                                 <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.opt.trayTip}" />
                                 <TextBlock Text="{l:T ui.opt.tray}" TextWrapping="Wrap" />
+                            </DockPanel>
+                        </CheckBox>
+                        <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding OptUsb3}" ToolTip="{l:T ui.opt.usb3Tip}"
+                                  AutomationProperties.Name="{l:T ui.opt.usb3}">
+                            <DockPanel HorizontalAlignment="Left">
+                                <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.opt.usb3Tip}" />
+                                <TextBlock Text="{l:T ui.opt.usb3}" TextWrapping="Wrap" />
                             </DockPanel>
                         </CheckBox>
                         <CheckBox Style="{StaticResource Switch}" Margin="0" IsChecked="{Binding OptKeep}" ToolTip="{l:T ui.opt.keepTip}"

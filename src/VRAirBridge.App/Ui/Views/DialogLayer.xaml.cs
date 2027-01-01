@@ -10,6 +10,7 @@ namespace VRAirBridge.App.Ui.Views;
 /// <summary>Overlay that shows the current <see cref="DialogHostVm"/> dialog; focuses its primary button.</summary>
 public partial class DialogLayer : UserControl
 {
+    private const double CardMinWidth = 380, NarrowBelow = 520;
     private DialogHostVm? _host;
     private IInputElement? _returnFocus;
 
@@ -21,6 +22,13 @@ public partial class DialogLayer : UserControl
             if (_host != null) _host.PropertyChanged -= OnHostChanged;
             _host = e.NewValue as DialogHostVm;
             if (_host != null) _host.PropertyChanged += OnHostChanged;
+        };
+        // A narrow window (the simple view): a smaller margin, and the card may be narrower than its usual minimum.
+        SizeChanged += (_, e) =>
+        {
+            double margin = e.NewSize.Width < NarrowBelow ? 12 : 24;
+            Card.Margin = new Thickness(margin);
+            Card.MinWidth = Math.Max(0, Math.Min(CardMinWidth, e.NewSize.Width - 2 * margin));
         };
     }
 

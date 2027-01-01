@@ -57,8 +57,8 @@ Name: "ko"; MessagesFile: "Languages\Korean.isl"
 [CustomMessages]
 en.AppRunning=VR Air Bridge Hotspot is running and could not be closed automatically.%n%nRight-click its tray icon and choose "Exit (keep the hotspot on)", then click Back and Next to try again.
 en.DeleteData=Also delete your settings and logs?%n%n%1%n%nChoose No to keep them for a later reinstall.
-zhcn.AppRunning=VR Air Bridge 热点正在运行，无法自动关闭。%n%n请右键托盘图标，选择“退出（热点保持开启）”，然后点“上一步”再点“下一步”重试。
-zhcn.DeleteData=同时删除设置和日志吗？%n%n%1%n%n选“否”会保留它们，以后重新安装可以继续使用。
+zhcn.AppRunning=VR Air Bridge 热点正在运行，无法自动关闭。%n%n请在托盘图标的右键菜单中选择“退出并保持热点”，然后返回上一步重试。
+zhcn.DeleteData=是否同时删除设置和日志？%n%n%1
 ja.AppRunning=VR Air Bridge ホットスポットが実行中のため、自動的に終了できませんでした。%n%nトレイ アイコンを右クリックして「終了（ホットスポットはオンのまま）」を選び、「戻る」→「次へ」で再試行してください。
 ja.DeleteData=設定とログも削除しますか?%n%n%1%n%n「いいえ」を選ぶと残り、再インストール後もそのまま使えます。
 ko.AppRunning=VR Air Bridge 핫스팟이 실행 중이라 자동으로 종료하지 못했습니다.%n%n트레이 아이콘을 마우스 오른쪽 버튼으로 클릭해 '종료(핫스팟 유지)'를 선택한 뒤 '뒤로'와 '다음'을 눌러 다시 시도하세요.

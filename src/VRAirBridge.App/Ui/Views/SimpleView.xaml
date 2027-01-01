@@ -1,0 +1,422 @@
+﻿<UserControl x:Class="VRAirBridge.App.Ui.Views.SimpleView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:VRAirBridge.App.Ui.Controls"
+             xmlns:l="clr-namespace:VRAirBridge.App.Ui"
+             xmlns:vm="clr-namespace:VRAirBridge.App.Ui.ViewModels"
+             Focusable="False">
+    <!--
+        The simple view: one on/off button, the hotspot's name and password, who is connected, and at most one problem.
+        Its settings page holds the few settings most people change; everything else is in the detailed view.
+    -->
+    <UserControl.Resources>
+        <Style x:Key="PowerFocus">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Ellipse Margin="12" Stroke="{DynamicResource B.Focus}" StrokeThickness="2" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- The on/off button: a disc inside a soft halo; PowerTone picks the colours. -->
+        <Style x:Key="PowerBtn" TargetType="Button">
+            <Setter Property="Width" Value="164" />
+            <Setter Property="Height" Value="164" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource PowerFocus}" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="450" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Ellipse x:Name="Halo" Fill="{DynamicResource B.Card}" Stroke="{DynamicResource B.CardBorder}" StrokeThickness="1" />
+                            <Ellipse Margin="22" Fill="{DynamicResource B.Control}" Effect="{DynamicResource E.Card}" />
+                            <Ellipse x:Name="Disc" Margin="22" Fill="{DynamicResource B.Control}" Stroke="{DynamicResource B.GhostBorder}" StrokeThickness="1" />
+                            <Ellipse x:Name="Hov" Margin="22" Opacity="0" Fill="{DynamicResource B.HoverTint}" />
+                            <Ellipse x:Name="Prs" Margin="22" Opacity="0" Fill="{DynamicResource B.PressTint}" />
+                            <c:IconView x:Name="Ico" Size="44" StrokeWidth="1.9" IsHitTestVisible="False"
+                                        Data="{StaticResource I.power}" Foreground="{DynamicResource B.TextDim}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding PowerTone}" Value="Good">
+                                <Setter TargetName="Halo" Property="Fill" Value="{DynamicResource B.GoodSoft}" />
+                                <Setter TargetName="Halo" Property="Stroke" Value="Transparent" />
+                                <Setter TargetName="Disc" Property="Fill" Value="{DynamicResource B.Good}" />
+                                <Setter TargetName="Disc" Property="Stroke" Value="Transparent" />
+                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource B.Window}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding PowerTone}" Value="Accent">
+                                <Setter TargetName="Halo" Property="Fill" Value="{DynamicResource B.AccentSoft}" />
+                                <Setter TargetName="Halo" Property="Stroke" Value="Transparent" />
+                                <Setter TargetName="Disc" Property="Stroke" Value="{DynamicResource B.Accent}" />
+                                <Setter TargetName="Disc" Property="StrokeThickness" Value="2" />
+                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource B.IconAccent}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding PowerTone}" Value="Warn">
+                                <Setter TargetName="Halo" Property="Fill" Value="{DynamicResource B.WarnSoft}" />
+                                <Setter TargetName="Halo" Property="Stroke" Value="Transparent" />
+                                <Setter TargetName="Disc" Property="Stroke" Value="{DynamicResource B.Warn}" />
+                                <Setter TargetName="Disc" Property="StrokeThickness" Value="2" />
+                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource B.Warn}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding PowerTone}" Value="Bad">
+                                <Setter TargetName="Halo" Property="Fill" Value="{DynamicResource B.BadSoft}" />
+                                <Setter TargetName="Halo" Property="Stroke" Value="Transparent" />
+                                <Setter TargetName="Disc" Property="Stroke" Value="{DynamicResource B.Bad}" />
+                                <Setter TargetName="Disc" Property="StrokeThickness" Value="2" />
+                                <Setter TargetName="Ico" Property="Foreground" Value="{DynamicResource B.Bad}" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.05" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.16" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Icon button of the header and of the card rows. -->
+        <Style x:Key="RowIconBtn" TargetType="Button" BasedOn="{StaticResource Btn.Icon}">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="c:Btn.IconSize" Value="15" />
+        </Style>
+
+        <!-- Full-width row inside a card that does something when clicked. -->
+        <Style x:Key="RowAction" TargetType="Button" BasedOn="{StaticResource Btn.Base}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="14,0,12,0" />
+            <Setter Property="MinHeight" Value="42" />
+        </Style>
+
+        <!-- Leading icon of a card row. -->
+        <Style x:Key="RowIcon" TargetType="c:IconView">
+            <Setter Property="Size" Value="16" />
+            <Setter Property="Margin" Value="0,0,12,0" />
+            <Setter Property="Foreground" Value="{DynamicResource B.TextDim}" />
+        </Style>
+
+        <Style x:Key="RowDivider" TargetType="Border" BasedOn="{StaticResource Divider}">
+            <Setter Property="Margin" Value="42,0,0,0" />
+        </Style>
+
+        <Style x:Key="Switch" TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- ================================================================ home -->
+        <DockPanel Visibility="{Binding SimpleHomeOpen, Converter={StaticResource BoolVis}}">
+            <DockPanel DockPanel.Dock="Top" Margin="16,10,10,4" LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource RowIconBtn}" c:Btn.Icon="{StaticResource I.settings}" c:Btn.IconSize="17"
+                            ToolTip="{l:T ui.simple.settings}" AutomationProperties.Name="{l:T ui.simple.settings}"
+                            Command="{Binding SimpleSettingsCommand}" />
+                    <Button Style="{StaticResource RowIconBtn}" Margin="2,0,0,0" c:Btn.Icon="{StaticResource I.maximize-2}" c:Btn.IconSize="16"
+                            ToolTip="{l:T ui.simple.detailed}" AutomationProperties.Name="{l:T ui.simple.detailed}"
+                            Command="{Binding DetailedViewCommand}" />
+                </StackPanel>
+                <Border />
+            </DockPanel>
+
+            <!-- a few facts about the running hotspot -->
+            <ItemsControl x:Name="Chips" DockPanel.Dock="Bottom" Margin="16,4,16,12" HorizontalAlignment="Center" Focusable="False"
+                          ItemsSource="{Binding SimpleChips}"
+                          Visibility="{Binding HasSimpleChips, Converter={StaticResource BoolVis}}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <c:GapWrapPanel Gap="14" RowGap="2" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type vm:ChipVm}">
+                        <StackPanel Orientation="Horizontal">
+                            <c:StatusDot Tone="{Binding Tone}" Radius="3" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Text}" Foreground="{DynamicResource B.TextDim}" FontSize="11.5" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <c:StableScrollViewer x:Name="HomeScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="20,0,20,10" MaxWidth="400">
+
+                    <!-- update -->
+                    <Border Margin="0,6,0,0" Style="{StaticResource Callout}" Padding="12,8,6,8"
+                            Background="{Binding UpdateTone, Converter={StaticResource ToneBrush}, ConverterParameter=bg}"
+                            BorderBrush="{Binding UpdateTone, Converter={StaticResource ToneBrush}, ConverterParameter=border}"
+                            Visibility="{Binding ShowUpdateBanner, Converter={StaticResource BoolVis}}">
+                        <StackPanel>
+                            <DockPanel>
+                                <c:IconView DockPanel.Dock="Left" Size="16" Margin="0,0,9,0"
+                                            Data="{Binding UpdateIcon, Converter={StaticResource IconKey}}"
+                                            Foreground="{Binding UpdateTone, Converter={StaticResource ToneBrush}}" />
+                                <Button DockPanel.Dock="Right" Margin="4,0,0,0" Width="24" Height="24" Style="{StaticResource Btn.Icon}"
+                                        c:Btn.Icon="{StaticResource I.x}" c:Btn.IconSize="13"
+                                        ToolTip="{l:T ui.update.later}" AutomationProperties.Name="{l:T ui.update.later}"
+                                        Command="{Binding UpdateLaterCommand}"
+                                        Visibility="{Binding ShowUpdateLater, Converter={StaticResource BoolVis}}" />
+                                <Button DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource Btn.Accent}" MinHeight="26" Padding="12,2"
+                                        Content="{Binding UpdateInstallText}" ToolTip="{l:T ui.update.installTip}"
+                                        Command="{Binding UpdateInstallCommand}"
+                                        Visibility="{Binding ShowUpdateInstall, Converter={StaticResource BoolVis}}" />
+                                <Button DockPanel.Dock="Right" Margin="6,0,0,0" Style="{StaticResource Btn.Ghost}" MinHeight="26" Padding="10,2"
+                                        Content="{l:T ui.update.openPage}" Command="{Binding UpdateNotesCommand}"
+                                        Visibility="{Binding ShowUpdatePage, Converter={StaticResource BoolVis}}" />
+                                <Button DockPanel.Dock="Right" Margin="6,0,6,0" Style="{StaticResource Btn.Ghost}" MinHeight="26" Padding="10,2"
+                                        Content="{l:T ui.update.cancel}" Command="{Binding UpdateCancelCommand}"
+                                        Visibility="{Binding UpdateDownloading, Converter={StaticResource BoolVis}}" />
+                                <TextBlock Text="{Binding UpdateTitle}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <StackPanel Margin="25,4,6,2" Visibility="{Binding ShowUpdateDetail, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="{Binding UpdateText}" TextWrapping="Wrap" Foreground="{DynamicResource B.TextDim}" />
+                                <ProgressBar Height="4" Margin="0,7,0,1" Minimum="0" Maximum="100" Value="{Binding UpdatePercent, Mode=OneWay}"
+                                             Visibility="{Binding UpdateBusy, Converter={StaticResource BoolVis}}">
+                                    <ProgressBar.Template>
+                                        <ControlTemplate TargetType="ProgressBar">
+                                            <Grid>
+                                                <Border x:Name="PART_Track" CornerRadius="2" Background="{DynamicResource B.Control}" />
+                                                <Border x:Name="PART_Indicator" CornerRadius="2" HorizontalAlignment="Left" Background="{DynamicResource B.Accent}" />
+                                            </Grid>
+                                        </ControlTemplate>
+                                    </ProgressBar.Template>
+                                </ProgressBar>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- on / off -->
+                    <Button x:Name="PowerButton" Margin="0,14,0,0" HorizontalAlignment="Center" Style="{StaticResource PowerBtn}"
+                            Command="{Binding PrimaryCommand}" IsEnabled="{Binding CanPrimary}"
+                            ToolTip="{Binding PrimaryText}" AutomationProperties.Name="{Binding PrimaryText}" />
+                    <TextBlock Margin="0,10,0,0" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                               FontSize="21" FontWeight="SemiBold" Text="{Binding SimpleTitle, Converter={StaticResource Disp}}" />
+                    <TextBlock Margin="0,5,0,0" MinHeight="17" HorizontalAlignment="Center" TextAlignment="Center" FontSize="12.6"
+                               Style="{StaticResource T.Dim}" Text="{Binding SimpleLine, Converter={StaticResource Disp}}" />
+
+                    <!-- the one problem, and one way out -->
+                    <Border x:Name="Issue" Margin="0,14,0,0" Style="{StaticResource Callout}"
+                            Background="{Binding IssueTone, Converter={StaticResource ToneBrush}, ConverterParameter=bg}"
+                            BorderBrush="{Binding IssueTone, Converter={StaticResource ToneBrush}, ConverterParameter=border}"
+                            Visibility="{Binding HasIssue, Converter={StaticResource BoolVis}}">
+                        <StackPanel>
+                            <DockPanel>
+                                <c:IconView DockPanel.Dock="Left" Size="16" Margin="0,1,10,0" VerticalAlignment="Top"
+                                            Data="{Binding IssueIcon, Converter={StaticResource IconKey}}"
+                                            Foreground="{Binding IssueTone, Converter={StaticResource ToneBrush}}" />
+                                <TextBlock Text="{Binding IssueText, Converter={StaticResource Disp}}" TextWrapping="Wrap"
+                                           TextTrimming="CharacterEllipsis" LineHeight="18" MaxHeight="72" />
+                            </DockPanel>
+                            <Button Margin="26,9,0,1" HorizontalAlignment="Left" Content="{Binding IssueActionText}"
+                                    ContentTemplate="{StaticResource WrapText}"
+                                    IsEnabled="{Binding CanOps}" Command="{Binding IssueCommand}"
+                                    Visibility="{Binding HasIssueAction, Converter={StaticResource BoolVis}}">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource Btn.Ghost}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IssueIsFix}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource B.Accent}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource B.AccentText}" />
+                                                <Setter Property="BorderThickness" Value="0" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- name, password, QR -->
+                    <ContentControl Margin="0,16,0,0" Style="{StaticResource Card}" Padding="0">
+                        <StackPanel>
+                            <DockPanel Margin="14,0,8,0" MinHeight="44">
+                                <c:IconView DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Data="{StaticResource I.wifi}" />
+                                <Button DockPanel.Dock="Right" Style="{StaticResource RowIconBtn}" c:Btn.Icon="{StaticResource I.pencil}"
+                                        ToolTip="{l:T ui.simple.edit}" AutomationProperties.Name="{l:T ui.simple.edit}"
+                                        Command="{Binding SimpleEditCommand}" />
+                                <TextBlock Text="{Binding SimpleName}" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{l:T ui.hs.ssid}" />
+                            </DockPanel>
+                            <Border Style="{StaticResource RowDivider}" />
+                            <DockPanel Margin="14,0,8,0" MinHeight="44">
+                                <c:IconView DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Data="{StaticResource I.key-round}" />
+                                <Button DockPanel.Dock="Right" Style="{StaticResource RowIconBtn}" c:Btn.Icon="{StaticResource I.copy}"
+                                        ToolTip="{l:T ui.simple.copyPassword}" AutomationProperties.Name="{l:T ui.simple.copyPassword}"
+                                        Command="{Binding CopyPasswordCommand}" />
+                                <Button DockPanel.Dock="Right" Style="{StaticResource RowIconBtn}"
+                                        c:Btn.Icon="{Binding SimplePasswordIcon, Converter={StaticResource IconKey}}"
+                                        ToolTip="{Binding SimplePasswordTip}" AutomationProperties.Name="{Binding SimplePasswordTip}"
+                                        Command="{Binding ToggleSimplePasswordCommand}" />
+                                <!-- the automation name is the fixed label, so screen readers / UIA never read the password itself -->
+                                <TextBlock Text="{Binding SimplePasswordText}" FontFamily="{DynamicResource F.Mono}" FontSize="13" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" AutomationProperties.Name="{l:T ui.hs.password}" ToolTip="{l:T ui.hs.password}" />
+                            </DockPanel>
+                            <StackPanel Visibility="{Binding ShowSimpleQr, Converter={StaticResource BoolVis}}">
+                                <Border Style="{StaticResource RowDivider}" />
+                                <Button Style="{StaticResource RowAction}" c:Btn.Radius="0,0,9,9" ToolTip="{l:T ui.qr.buttonTip}"
+                                        AutomationProperties.Name="{l:T ui.qr.button}" Command="{Binding ShowQrCommand}">
+                                    <DockPanel>
+                                        <c:IconView DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Data="{StaticResource I.qr-code}" />
+                                        <c:IconView DockPanel.Dock="Right" Size="14" Data="{StaticResource I.chevron-right}" Foreground="{DynamicResource B.Muted}" />
+                                        <TextBlock Text="{l:T ui.qr.button}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </ContentControl>
+
+                    <!-- devices -->
+                    <ContentControl Margin="0,12,0,0" Style="{StaticResource Card}" Padding="14,11,14,10"
+                                    Visibility="{Binding ShowSimpleDevices, Converter={StaticResource BoolVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{l:T ui.simple.devices}" Style="{StaticResource T.Caption}" />
+                            <TextBlock Margin="0,8,0,2" Text="{Binding SimpleJoinHint, Converter={StaticResource Disp}}" Style="{StaticResource T.Dim}"
+                                       Visibility="{Binding HasSimpleDevices, Converter={StaticResource BoolVisInv}}" />
+                            <ItemsControl Margin="0,5,0,0" ItemsSource="{Binding SimpleDevices}" Focusable="False"
+                                          Visibility="{Binding HasSimpleDevices, Converter={StaticResource BoolVis}}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:DeviceRowVm}">
+                                        <StackPanel Margin="0,4">
+                                            <DockPanel>
+                                                <c:StatusDot DockPanel.Dock="Left" Tone="{Binding DotTone}" Radius="4" Margin="1,0,10,0" VerticalAlignment="Center" />
+                                                <TextBlock DockPanel.Dock="Right" Margin="10,0,0,0" Text="{Binding Brief}" VerticalAlignment="Center"
+                                                           Foreground="{Binding Tone, Converter={StaticResource ToneBrush}, ConverterParameter=dot}" />
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            </DockPanel>
+                                            <TextBlock Margin="19,3,0,0" Text="{Binding Hint, Converter={StaticResource Disp}}" Style="{StaticResource T.Dim}"
+                                                       Visibility="{Binding Hint, Converter={StaticResource EmptyVis}}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ContentControl>
+
+                    <!-- hints that are no reason to stop: counted here, shown in the detailed view -->
+                    <Button Margin="2,12,0,0" HorizontalAlignment="Center" Style="{StaticResource Btn.Plain}" MinHeight="26"
+                            c:Btn.Icon="{StaticResource I.info}" c:Btn.IconSize="14"
+                            Content="{Binding SimpleHints}" ToolTip="{l:T ui.simple.seeDetails}" Command="{Binding DetailedViewCommand}"
+                            Visibility="{Binding SimpleHints, Converter={StaticResource EmptyVis}}" />
+                </StackPanel>
+            </c:StableScrollViewer>
+        </DockPanel>
+
+        <!-- ================================================================ settings -->
+        <DockPanel Visibility="{Binding SimpleSettingsOpen, Converter={StaticResource BoolVis}}">
+            <DockPanel DockPanel.Dock="Top" Margin="8,10,10,4" LastChildFill="True">
+                <Button DockPanel.Dock="Left" Style="{StaticResource RowIconBtn}" c:Btn.Icon="{StaticResource I.chevron-left}" c:Btn.IconSize="18"
+                        ToolTip="{l:T ui.simple.back}" AutomationProperties.Name="{l:T ui.simple.back}"
+                        Command="{Binding SimpleBackCommand}" />
+                <TextBlock Margin="6,0,0,0" VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold" Text="{l:T ui.simple.settings}" />
+            </DockPanel>
+
+            <c:StableScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="20,8,20,16" MaxWidth="400">
+
+                    <!-- name, password -->
+                    <ContentControl Style="{StaticResource Card}" Padding="14,12,14,14">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource T.Label}" Margin="0,0,0,4" Text="{l:T ui.hs.ssid}" />
+                            <TextBox x:Name="NameBox" MaxLength="32" Text="{Binding EditSsid, UpdateSourceTrigger=PropertyChanged}"
+                                     AutomationProperties.Name="{l:T ui.hs.ssid}" />
+                            <TextBlock Style="{StaticResource T.Label}" Text="{l:T ui.hs.password}" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Margin="4,0,0,0" Style="{StaticResource Btn.Icon}"
+                                        c:Btn.Icon="{StaticResource I.dices}" c:Btn.IconSize="15"
+                                        ToolTip="{l:T ui.hs.random}" AutomationProperties.Name="{l:T ui.hs.random}"
+                                        Command="{Binding RandomPasswordCommand}" />
+                                <Button DockPanel.Dock="Right" Margin="4,0,0,0" Style="{StaticResource Btn.Icon}"
+                                        c:Btn.Icon="{Binding PasswordToggleIcon, Converter={StaticResource IconKey}}" c:Btn.IconSize="15"
+                                        ToolTip="{Binding PasswordToggleTip}" AutomationProperties.Name="{Binding PasswordToggleTip}"
+                                        Command="{Binding TogglePasswordCommand}" />
+                                <c:PasswordField Password="{Binding EditPassword}" IsRevealed="{Binding PasswordRevealed}"
+                                                 AutomationProperties.Name="{l:T ui.hs.password}" />
+                            </DockPanel>
+                            <Button Margin="0,14,0,0" HorizontalAlignment="Stretch" Style="{StaticResource Btn.Accent}" MinHeight="32"
+                                    Content="{l:T ui.simple.save}" c:Btn.Icon="{StaticResource I.save}" c:Btn.IconSize="14"
+                                    ToolTip="{l:T ui.hs.applyTip}" IsEnabled="{Binding CanOps}" Command="{Binding ApplyCommand}" />
+                        </StackPanel>
+                    </ContentControl>
+
+                    <!-- switches -->
+                    <ContentControl Margin="0,12,0,0" Style="{StaticResource Card}" Padding="14,13,14,1">
+                        <StackPanel>
+                            <CheckBox Style="{StaticResource Switch}" Content="{l:T internet.checkBox}" ToolTip="{l:T internet.hint}"
+                                      IsChecked="{Binding InternetAllowed}" IsEnabled="{Binding CanOps}" />
+                            <CheckBox Style="{StaticResource Switch}" Content="{l:T ui.opt.autostart}" ToolTip="{l:T ui.opt.autostartTip}"
+                                      IsChecked="{Binding OptAutoStart}" />
+                            <CheckBox Style="{StaticResource Switch}" Content="{l:T ui.opt.startOnLaunch}"
+                                      IsChecked="{Binding OptStartOnLaunch}" />
+                        </StackPanel>
+                    </ContentControl>
+
+                    <!-- language, theme -->
+                    <ContentControl Margin="0,12,0,0" Style="{StaticResource Card}" Padding="14,12,14,14">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource T.Label}" Margin="0,0,0,4" Text="{l:T ui.opt.language}" />
+                            <ComboBox ItemsSource="{Binding Languages}" SelectedItem="{Binding SelectedLanguage}" DisplayMemberPath="Text"
+                                      c:Btn.Icon="{StaticResource I.languages}" AutomationProperties.Name="{l:T ui.opt.language}" />
+                            <TextBlock Style="{StaticResource T.Label}" Text="{l:T ui.opt.theme}" />
+                            <c:Segmented ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme}" DisplayMemberPath="Text"
+                                         AutomationProperties.Name="{l:T ui.opt.theme}" />
+                        </StackPanel>
+                    </ContentControl>
+
+                    <!-- everything else -->
+                    <ContentControl Margin="0,12,0,0" Style="{StaticResource Card}" Padding="0">
+                        <Button Style="{StaticResource RowAction}" c:Btn.Radius="9" AutomationProperties.Name="{l:T ui.simple.allSettings}"
+                                Command="{Binding AllSettingsCommand}">
+                            <DockPanel>
+                                <c:IconView DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Data="{StaticResource I.sliders-horizontal}" />
+                                <c:IconView DockPanel.Dock="Right" Size="14" Data="{StaticResource I.chevron-right}" Foreground="{DynamicResource B.Muted}" />
+                                <TextBlock Text="{l:T ui.simple.allSettings}" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </Button>
+                    </ContentControl>
+
+                    <TextBlock Margin="0,14,0,0" HorizontalAlignment="Center" Foreground="{DynamicResource B.Muted}" FontSize="11"
+                               Text="{Binding SimpleVersion}" />
+                </StackPanel>
+            </c:StableScrollViewer>
+        </DockPanel>
+
+        <!-- ================================================================ toasts -->
+        <ItemsControl ItemsSource="{Binding Toasts.Items}" ItemTemplate="{StaticResource ToastTpl}" Focusable="False"
+                      VerticalAlignment="Bottom" Margin="14,0,14,12" MaxWidth="400" />
+    </Grid>
+</UserControl>

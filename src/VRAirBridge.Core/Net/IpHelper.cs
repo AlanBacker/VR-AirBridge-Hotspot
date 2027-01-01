@@ -39,6 +39,26 @@ public static class IpHelper
     [DllImport("iphlpapi.dll")]
     private static extern void FreeMibTable(IntPtr memory);
 
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    private static extern int SendARP(uint destIp, uint srcIp, byte[] mac, ref int macLen);
+
+    /// <summary>
+    /// Sends an ARP request for <paramref name="dest"/> from the adapter that owns <paramref name="source"/> and waits
+    /// for the answer (about three seconds when nobody answers). Returns the MAC that answered, or null.
+    /// </summary>
+    public static string? ArpProbe(IPAddress dest, IPAddress source)
+    {
+        try
+        {
+            var mac = new byte[6];
+            int len = mac.Length;
+            uint d = BitConverter.ToUInt32(dest.GetAddressBytes(), 0), s = BitConverter.ToUInt32(source.GetAddressBytes(), 0);
+            if (SendARP(d, s, mac, ref len) != 0 || len != 6 || mac.All(b => b == 0)) return null;
+            return Util.MacUtil.Format(mac);
+        }
+        catch { return null; }
+    }
+
     /// <summary>
     /// IPv4 neighbor table (GetIpNetTable2) with the neighbor state, optionally only one interface.
     /// Unicast entries with a 6-byte MAC only (multicast / broadcast / incomplete entries are skipped).

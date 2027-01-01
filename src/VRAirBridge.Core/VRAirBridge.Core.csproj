@@ -17,4 +17,8 @@
     <!-- 界面语言字符串表：en / zh-CN / ja / ko -->
     <EmbeddedResource Include="Localization/Strings/*.json" LogicalName="VRAirBridge.Core.Strings.%(Filename).json" />
   </ItemGroup>
+  <!-- Development build (dotnet build -p:DevAgent=true): see VRAirBridge.App.csproj -->
+  <PropertyGroup Condition="'$(DevAgent)' == 'true'">
+    <DefineConstants>$(DefineConstants);DEV_AGENT</DefineConstants>
+  </PropertyGroup>
 </Project>

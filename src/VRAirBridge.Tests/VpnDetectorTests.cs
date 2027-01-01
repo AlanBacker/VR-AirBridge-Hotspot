@@ -376,7 +376,7 @@ public class SharingCheckTests
     public void Analyze_ForwardingLeftOnByApp_AdvisesRevert()
     {
         var rep = SharingCheck.Analyze(Array.Empty<IcsRecord>(), new[] { new ForwardingState("WLAN", 12, true) }, new[] { "wlan" });
-        Assert.Equal(new[] { "WLAN 的 IPv4 转发仍为 Enabled（由本软件开启）" }, rep.ProblemLines());
+        Assert.Equal(new[] { "WLAN 的 IPv4 转发仍为 Enabled（由此软件开启）" }, rep.ProblemLines());
         Assert.Equal(new[] { Loc.T("sharing.vpnNote"), Loc.T("sharing.adviceRevert") }, rep.AdviceLines());
         Assert.Contains("还原 / 卸载", rep.Text());
         Assert.Equal(string.Join("\n", rep.ProblemLines().Concat(rep.AdviceLines())), rep.Text());

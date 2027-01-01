@@ -14,17 +14,20 @@ Turns the D-Link DWA-F18 (Meta's "VR Air Bridge", Realtek RTL8852AU) into a stan
 No Meta software is needed, and the PC's own Wi-Fi stays connected.
 
 <p align="center">
-  <img src="docs/images/running-en-dark.png" width="900" alt="Main window: hotspot running at full speed on channel 149, two devices connected">
+  <img src="docs/images/simple-en-dark.png" width="900" alt="Simple view: two devices connected, waiting for a device, and the settings page">
 </p>
 
 ## Features
 
-- **Beacon check**: reads channel, width, protocol and spatial streams from the hotspot's real beacon (needs a second Wi-Fi adapter).
+- **Simple view**: one power button with the hotspot's name, password and connected devices. Every panel and setting is in the detailed view.
+- **Hotspot check**: reads channel, width, protocol and spatial streams from the hotspot's real beacon (needs a second Wi-Fi adapter).
 - **Own DHCP and NAT**: devices get an address and internet without relying on Windows ICS.
-- **Internet switch**: turn off *Allow connected devices to access the internet* for LAN only; streaming keeps working.
+- **Direct mode**: when Windows' connection sharing is stuck (every hotspot is switched off a second after it starts, and only restarting the PC used to help), the app starts the hotspot without it. Direct mode can also be used all the time, with a 5 GHz channel of your choice.
+- **Internet switch**: turn off *Let devices use the internet* for LAN only; streaming keeps working.
 - **Bundled driver**: *Install driver* restores the driver that Meta's uninstaller removes.
-- **Channel panel**: nearby 5 GHz networks per 80 MHz block, plus the experimental *Pin to network*.
+- **Channel panel**: nearby 5 GHz networks per 80 MHz block.
 - **Watchdog and tray**: a dropped hotspot is restarted, and the app keeps running in the tray.
+- **USB 3 mode**: runs the adapter as a USB 3 device for higher bitrates, on by default. If a USB socket cannot hold it, the app goes back to USB 2.0 by itself.
 - **Join help**: the device list says why a phone could not join (wrong password, dropped right after joining, no address). **Join by QR** shows a code to scan instead of typing the password.
 - **Updates**: checks GitHub for a new version once a day. **Update now** downloads it, verifies its SHA-256 and restarts in seconds while the hotspot stays on.
 - **One-click tools**: *One-click optimize*, *Repair network*, *Revert / uninstall*.
@@ -41,18 +44,20 @@ No Meta software is needed, and the PC's own Wi-Fi stays connected.
 1. Download `VRAirBridgeHotspot-Setup.exe` from [Releases](https://github.com/AlanBacker/VR-AirBridge-Hotspot/releases) and install it, or take the portable `VRAirBridgeHotspot.exe` (single file). If SmartScreen appears, click **More info → Run anyway** (both are unsigned).
 2. Run it and confirm the administrator prompt.
 3. Plug in the DWA-F18; if it has no driver, click **Install driver**.
-4. The first run sets the name `AirBridge-XXXX` and a random password. To change them, edit **Hotspot** in the sidebar and click **Save & apply**.
-5. Click **Start hotspot** and connect the headset (it gets `192.168.137.100–199`). Then pick this PC in your streaming app (Virtual Desktop, Steam Link, …).
+4. The first run sets the name `AirBridge-XXXX` and a random password. To change them, click the pencil next to the name.
+5. Click the power button and connect the headset (it gets `192.168.137.100–199`). Then pick this PC in your streaming app (Virtual Desktop, Steam Link, …).
+
+The button in the top right corner opens the detailed view with every panel and setting.
 
 To remove it, uninstall it in **Settings → Apps**; it undoes its system changes first. With the portable exe, click **Revert / uninstall**, then delete the exe.
 
 <table>
   <tr>
     <td align="center" width="50%"><img src="docs/images/start-en-light.png" alt="Get started page, light theme"><br>Setup</td>
-    <td align="center" width="50%"><img src="docs/images/lanonly-en-dark.png" alt="Internet access turned off (LAN only)"><br>LAN-only</td>
+    <td align="center" width="50%"><img src="docs/images/running-en-dark.png" alt="Detailed view: hotspot running at full speed on channel 149, two devices connected"><br>Detailed view</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/images/pin-en-dark.png" alt="Channel panel with Pin to network"><br>Channel</td>
+    <td align="center"><img src="docs/images/channel-en-dark.png" alt="Channel panel"><br>Channel</td>
     <td align="center"><img src="docs/images/traymenu-en-dark.png" alt="Tray menu"><br>Tray</td>
   </tr>
   <tr>
@@ -71,11 +76,14 @@ Settings live in `%LocalAppData%\VRAirBridgeHotspot\config.json` (logs too), and
 | `password` | random, 12 chars | Hotspot password, 8–63 ASCII characters |
 | `band` | `5GHz` | `5GHz`, `2.4GHz` or `Auto` |
 | `internet.allow` | `true` | `false` = LAN only |
-| `channel.pinSsid` | `""` | Wi-Fi for *Pin to network*; empty = off |
+| `usb3` | `true` | `false` = always run the adapter as a USB 2.0 device |
+| `engine` | `auto` | What starts the hotspot: `windows` = Windows' Mobile hotspot, `direct` = direct mode, `auto` = Windows, and direct mode while Windows' connection sharing is stuck |
+| `channel.direct` | `0` | 5 GHz channel in direct mode (`0` = the adapter chooses) |
 | `dhcp.*` | `auto`, `.100`–`.199`, 12 h | When the app serves DHCP (`auto` / `always` / `off`), pool, lease, fallback DNS |
 | `nat.*` | `auto`, `VRAirBridgeNat` | NAT mode (`auto` / `off`) and WinNAT name |
 | `ui.language` | `auto` | `en`, `zh-CN`, `ja`, `ko`; `auto` follows Windows |
 | `ui.theme` | `system` | `dark`, `light`; `system` follows Windows |
+| `ui.simple` | `true` | `false` = open in the detailed view |
 | `update.autoCheck` | `true` | `false` = no automatic update check (**Check for updates** in About still works) |
 
 ## Command line
@@ -98,8 +106,9 @@ It is a window app: to see output and exit codes, run `start /wait VRAirBridgeHo
 - **Hotspot on the wrong adapter**: the app detects it by MAC address and moves it to the DWA-F18 without touching the adapter that keeps the PC online.
 - **Not full speed (2.4 GHz or 20 MHz)**: set **Band** to 5 GHz, run **One-click optimize**, replug the dongle and start again.
 - **Driver gone after uninstalling Meta software**: click **Install driver**.
-- **Another Meta bridge nearby on the same channel**: use **Pin to network** with a saved Wi-Fi in the other 80 MHz block.
-- **Picking a channel**: Windows chooses it, always within 36–48 or 149–161; **Pin to network** is the only way to steer it.
+- **Picking a channel**: set *Hotspot mode* to *Direct mode* and choose one of 36–48 or 149–161. Windows' Mobile hotspot picks its own. *Pin to network* was removed in 1.0.5 because it made the adapter reset itself.
+- **"Windows' connection sharing is stuck"**: a fault inside Windows that only a restart of the PC clears. The app switches to direct mode by itself and the hotspot works as usual (security is WPA2, and the hotspot ends when the app exits).
+- **"The D-Link keeps restarting"**: unplug the adapter, wait 5 seconds and plug it back in. Restarting the PC does not help. With USB 3 mode on, that socket cannot hold USB 3: use another USB 3 socket and switch the mode on again.
 - **VPN drops while the hotspot is on**: the hotspot shares the internet through Windows ICS, so full-tunnel VPNs such as WireGuard (Windscribe and others) may lose their connection. The app warns before starting; disconnect the VPN or stop the hotspot. Accelerators that only route game traffic, such as UU, are not affected.
 
 ## Privacy

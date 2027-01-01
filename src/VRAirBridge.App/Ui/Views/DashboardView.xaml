@@ -40,13 +40,15 @@
                         </StackPanel>
                     </c:SectionCard.HeaderExtra>
                     <StackPanel>
-                        <!-- headline / detail -->
-                        <TextBlock Text="{Binding Headline, Converter={StaticResource Disp}}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
-                        <TextBlock Margin="0,3,0,0" Text="{Binding Detail, Converter={StaticResource Disp}}" Style="{StaticResource T.Dim}"
-                                   Visibility="{Binding Detail, Converter={StaticResource EmptyVis}}" />
+                        <!-- headline / detail: not while the hotspot simply runs (the name, band and devices below say it) -->
+                        <StackPanel Margin="0,0,0,10" Visibility="{Binding ShowHeadline, Converter={StaticResource BoolVis}}">
+                            <TextBlock Text="{Binding Headline, Converter={StaticResource Disp}}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
+                            <TextBlock Margin="0,3,0,0" Text="{Binding Detail, Converter={StaticResource Disp}}" Style="{StaticResource T.Dim}"
+                                       Visibility="{Binding Detail, Converter={StaticResource EmptyVis}}" />
+                        </StackPanel>
 
                         <!-- hints -->
-                        <Border Margin="0,10,0,0" Style="{StaticResource Callout}"
+                        <Border Margin="0,0,0,10" Style="{StaticResource Callout}"
                                 Visibility="{Binding HasHints, Converter={StaticResource BoolVis}}">
                             <DockPanel>
                                 <c:IconView DockPanel.Dock="Left" Size="15" Margin="0,1,9,0" VerticalAlignment="Top"
@@ -105,7 +107,8 @@
                             </DockPanel>
                         </Border>
 
-                        <Border Style="{StaticResource Divider}" />
+                        <Border Style="{StaticResource Divider}" Margin="0,0,0,10"
+                                Visibility="{Binding ShowHotspotTop, Converter={StaticResource BoolVis}}" />
 
                         <!-- name / band -->
                         <TextBlock Text="{Binding HotspotTitle, Converter={StaticResource Disp}}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />

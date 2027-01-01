@@ -47,6 +47,9 @@ public static class Diagnostics
             L(Loc.T("diag.macIfindexStatus", dongle.Mac, dongle.IfIndex, dongle.StatusText));
             L(Loc.T("diag.driver", dongle.DriverText, dongle.DriverProvider));
             L(Loc.T("diag.wirelessMode", dongle.WirelessMode ?? "?"));
+            var link = UsbModeControl.Link(dongle.PnpId);
+            L(Loc.T("diag.usbLink", link?.Text ?? "?", link?.Port.ToString() ?? "?", UsbModeControl.Read(dongle.Guid)?.Mode ?? "?"));
+            if (s != null) L(Loc.T("diag.usbSetting", s.Usb3 ? "USB 3" : "USB 2.0", link == null ? "?" : link.ConnectorHasUsb3 ? "USB 3" : "USB 2.0"));
             var adv = SystemOptimizer.ReadAdvanced(dongle);
             foreach (var k in new[] { "WifiProtocol_phy0", "bLeisurePs", "InactivePs", "PowerSavingMode", "*WakeOnMagicPacket" })
                 if (adv.TryGetValue(k, out var v)) L($"  {k} = {v}");
@@ -168,6 +171,13 @@ public static class Diagnostics
             L($"  Hyper-V Default Switch: {(ds == null ? Loc.T("diag.doesnTExistOrDisabled") : ds + Loc.T("diag.enabled"))}");
             var svc = ServiceUtil.Get("SharedAccess");
             if (svc != null) L(Loc.T("diag.sharedaccessServicePid", svc.State, svc.StartMode, svc.ProcessId));
+            L(Loc.T("diag.icsNatDriver", IcsNatDriver.Probe() switch
+            {
+                IcsNatDriverState.NotLoaded => Loc.T("ics.natDriver.notLoaded"),
+                IcsNatDriverState.Loaded => Loc.T("ics.natDriver.loaded"),
+                IcsNatDriverState.Stuck => Loc.T("ics.natDriver.stuck"),
+                _ => Loc.T("ics.natDriver.unknown"),
+            }));
             var ovr = ServiceUtil.Get("OVRService");
             if (ovr != null) L(Loc.T("diag.ovrserviceMeta", ovr.State, ovr.StartMode));
         });

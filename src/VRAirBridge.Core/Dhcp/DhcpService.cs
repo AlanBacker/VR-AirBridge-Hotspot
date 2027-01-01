@@ -86,8 +86,10 @@ public sealed class DhcpService : IDisposable
 
     /// <summary>
     /// 每个周期调用。hotspotOn = 热点开着；canServe = 允许启动内置服务器（需要管理员，因为要放行防火墙）。
+    /// icsIdle = the hotspot runs without Windows' connection sharing (direct access point): its DHCP may still be
+    /// bound on the hotspot's address, but it hands out nothing there, so this app's server is used without waiting for it.
     /// </summary>
-    public DhcpStatus Reconcile(GoAdapterInfo? go, UplinkInfo? uplink, bool hotspotOn, bool canServe)
+    public DhcpStatus Reconcile(GoAdapterInfo? go, UplinkInfo? uplink, bool hotspotOn, bool canServe, bool icsIdle = false)
     {
         var s = _settings();
         var mode = (s.Dhcp.Mode ?? "auto").Trim().ToLowerInvariant();
@@ -105,10 +107,11 @@ public sealed class DhcpService : IDisposable
         if (_goIpKey != key) { _goIpKey = key; _goIpSince = DateTime.UtcNow; _icsSeenCount = 0; }
 
         var listeners67 = ForeignListeners(67);
-        bool icsOnGo = listeners67.Any(l => l.Address.Equals(go.Ip));
+        bool icsOnGo = !icsIdle && listeners67.Any(l => l.Address.Equals(go.Ip));
         _icsSeenCount = icsOnGo ? _icsSeenCount + 1 : 0;
         var elsewhere = listeners67.Where(l => !l.Address.Equals(go.Ip)).Select(l => l.Address.ToString()).Distinct().ToList();
-        string? elsewhereText = elsewhere.Count == 0 ? null
+        // in direct mode Windows' sharing is not part of the hotspot: where its DHCP sits is nothing to report
+        string? elsewhereText = icsIdle || elsewhere.Count == 0 ? null
             : Loc.T("dhcp.icsBoundElsewhere", string.Join(Loc.T("common.enumSep"), elsewhere.Select(a => a + DescribeAddress(a))));
 
         if (mode == "off")
@@ -133,7 +136,7 @@ public sealed class DhcpService : IDisposable
             else
             {
                 if (icsOnGo) return Set(new DhcpStatus(DhcpProvider.Ics, Loc.T("dhcp.providedByWindowsIcs"), null));
-                if (_goIpSince != null && DateTime.UtcNow - _goIpSince < IcsGrace)
+                if (!icsIdle && _goIpSince != null && DateTime.UtcNow - _goIpSince < IcsGrace)
                     return Set(new DhcpStatus(DhcpProvider.Waiting, Loc.T("dhcp.waitingWindowsIcs"), elsewhereText));
             }
         }
@@ -176,7 +179,8 @@ public sealed class DhcpService : IDisposable
 
         try
         {
-            if (elsewhereText != null) Logger.Warn(elsewhereText + Loc.T("dhcp.appTakesOverHandingOut"));
+            if (icsIdle) Logger.Info(Loc.T("dhcp.directAppHandsOut"));
+            else if (elsewhereText != null) Logger.Warn(elsewhereText + Loc.T("dhcp.appTakesOverHandingOut"));
             else Logger.Info(Loc.T("dhcp.noDhcpServiceHotspotAdapter"));
             _engine = new DhcpEngine(cfg, _leases);
             _engine.LeaseChanged += e => { try { LeaseChanged?.Invoke(e); } catch { } };

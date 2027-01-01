@@ -273,6 +273,28 @@ public class UiSettingsTests
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Fact]
+    public void SimpleView_IsTheDefault_AndTheChoiceIsKept()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "vrab-ui-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SettingsStore(dir);
+            var s = store.Load();
+            Assert.True(s.Ui.Simple);
+            s.Ui.Simple = false;
+            store.Save(s);
+            Assert.Contains("\"simple\": false", File.ReadAllText(store.ConfigPath));
+            Assert.False(new SettingsStore(dir).Load().Ui.Simple);
+            // a config written before the simple view existed opens in the simple view
+            File.WriteAllText(store.ConfigPath, "{ \"ssid\": \"Test\", \"ui\": { \"language\": \"ja\", \"setupDone\": true } }");
+            s = new SettingsStore(dir).Load();
+            Assert.True(s.Ui.Simple);
+            Assert.True(s.Ui.SetupDone);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }
 
 public class NoCjkInCoreSourceTests
