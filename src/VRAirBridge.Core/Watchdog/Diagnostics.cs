@@ -50,6 +50,13 @@ public static class Diagnostics
             var link = UsbModeControl.Link(dongle.PnpId);
             L(Loc.T("diag.usbLink", link?.Text ?? "?", link?.Port.ToString() ?? "?", UsbModeControl.Read(dongle.Guid)?.Mode ?? "?"));
             if (s != null) L(Loc.T("diag.usbSetting", s.Usb3 ? "USB 3" : "USB 2.0", link == null ? "?" : link.ConnectorHasUsb3 ? "USB 3" : "USB 2.0"));
+            if (s != null)
+            {
+                // the driver tweaks, and what the driver key really holds for them (and for values still to be put back)
+                var names = DriverTweaks.Wanted(s.Tweaks).Keys.Concat(DriverTweaks.ReadOriginals(dongle.Guid).Keys).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+                L(Loc.T("diag.tweaks", DriverTweaks.Describe(s.Tweaks),
+                    names.Count == 0 ? "-" : string.Join(", ", names.Select(n => n + "=" + (UsbModeControl.ReadValue(dongle.Guid, n) ?? "(default)")))));
+            }
             var adv = SystemOptimizer.ReadAdvanced(dongle);
             foreach (var k in new[] { "WifiProtocol_phy0", "bLeisurePs", "InactivePs", "PowerSavingMode", "*WakeOnMagicPacket" })
                 if (adv.TryGetValue(k, out var v)) L($"  {k} = {v}");

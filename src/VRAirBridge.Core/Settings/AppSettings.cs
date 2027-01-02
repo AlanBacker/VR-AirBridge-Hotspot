@@ -45,9 +45,49 @@ public sealed class ChannelSettings
     public string PinSsid { get; set; } = "";
     /// <summary>
     /// The channel of the direct access point (engine "direct"): 36, 40, 44, 48, 149, 153, 157 or 161 on 5 GHz.
-    /// 0 = the adapter's driver picks one (default).
+    /// 0 = the adapter's driver picks one (default). -1 = the app picks the emptiest one from a scan at every start.
+    /// With the radar channels switched on (Tweaks.Dfs) also 100 - 128.
     /// </summary>
     public int Direct { get; set; }
+}
+
+/// <summary>
+/// Driver tweaks (see Hotspot.DriverTweaks): hidden settings of the D-Link's driver. They are written when the hotspot
+/// starts; the adapter restarts once when something changed.
+/// </summary>
+public sealed class TweakSettings
+{
+    /// <summary>The hotspot announces and uses transmit beamforming.</summary>
+    public bool Beamforming { get; set; }
+    /// <summary>
+    /// "Experimental options": the user confirmed that the options below can break the radio rules of their country
+    /// and that using them is their own responsibility. Without it none of them is applied.
+    /// </summary>
+    public bool RiskAccepted { get; set; }
+    /// <summary>No transmit power limit table.</summary>
+    public bool NoPowerLimit { get; set; }
+    /// <summary>The adapter does not hold back for other signals on the channel.</summary>
+    public bool NoAdaptivity { get; set; }
+    /// <summary>The direct hotspot may use the radar (DFS) channels 100 - 128. The adapter does not detect radar.</summary>
+    public bool Dfs { get; set; }
+    /// <summary>
+    /// Further driver settings by name, for people who know the driver: "name": "number". Not in the interface. Applied
+    /// and put back like the switch above, and only after the responsibility was accepted (see DriverTweaks.ValidExtra).
+    /// </summary>
+    public Dictionary<string, string> Extra { get; set; } = new();
+
+    public TweakSettings Copy()
+    {
+        var c = (TweakSettings)MemberwiseClone();
+        c.Extra = new Dictionary<string, string>(Extra ?? new(), StringComparer.OrdinalIgnoreCase);
+        return c;
+    }
+
+    public bool Same(TweakSettings o) =>
+        Beamforming == o.Beamforming && RiskAccepted == o.RiskAccepted
+        && NoPowerLimit == o.NoPowerLimit && NoAdaptivity == o.NoAdaptivity && Dfs == o.Dfs
+        && (Extra ?? new()).Count == (o.Extra ?? new()).Count
+        && (Extra ?? new()).All(p => (o.Extra ?? new()).TryGetValue(p.Key, out var v) && v == p.Value);
 }
 
 public sealed class UiSettings
@@ -90,6 +130,12 @@ public sealed class RevertState
     public int PinMetricPrevious { get; set; }
     /// <summary>GUID of the D-Link whose driver the app set to "USB 2.0 only" ("" = not set by the app).</summary>
     public string UsbModeLockedFor { get; set; } = "";
+    /// <summary>
+    /// GUID of the D-Link whose running driver the app switched to the region of the radar channels ("" = none), and
+    /// when. The driver keeps that region, and lacks the ordinary 5 GHz channels, until the adapter restarts.
+    /// </summary>
+    public string RadarRegionFor { get; set; } = "";
+    public DateTime? RadarRegionAtUtc { get; set; }
     /// <summary>Wi-Fi profiles on the D-Link that the app set from "connect automatically" to "connect manually", as "adapter GUID|profile name".</summary>
     public List<string> DongleProfilesMadeManual { get; set; } = new();
 }
@@ -129,6 +175,7 @@ public sealed class AppSettings
     public NatSettings Nat { get; set; } = new();
     public InternetSettings Internet { get; set; } = new();
     public ChannelSettings Channel { get; set; } = new();
+    public TweakSettings Tweaks { get; set; } = new();
     public RevertState Revert { get; set; } = new();
     public UiSettings Ui { get; set; } = new();
     public UpdateSettings Update { get; set; } = new();
@@ -233,6 +280,8 @@ public sealed class SettingsStore
             s.Internet ??= new InternetSettings();
             s.Channel ??= new ChannelSettings();
             s.Channel.PinSsid ??= "";
+            s.Tweaks ??= new TweakSettings();
+            s.Tweaks.Extra = new Dictionary<string, string>(s.Tweaks.Extra ?? new(), StringComparer.OrdinalIgnoreCase);
             s.Revert ??= new RevertState();
             s.Update ??= new UpdateSettings();
             s.Update.SkippedVersion ??= "";
@@ -242,6 +291,7 @@ public sealed class SettingsStore
             s.Revert.PinProfilesAdded ??= new List<string>();
             s.Revert.DongleProfilesMadeManual ??= new List<string>();
             s.Revert.UsbModeLockedFor ??= "";
+            s.Revert.RadarRegionFor ??= "";
             s.Revert.DisabledAdapters ??= new List<string>();
             s.Revert.ForwardingEnabledOn ??= new List<string>();
             s.Notes = new AppSettings().Notes;

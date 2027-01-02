@@ -43,6 +43,48 @@ public class BeaconParserTests
 {
     private static byte[] Ie(int id, params byte[] data) => new[] { (byte)id, (byte)data.Length }.Concat(data).ToArray();
 
+    [Fact]
+    public void Radio_ReadsBeamformerContentionWindowAndCountry()
+    {
+        var he = new byte[1 + 6 + 11 + 4];
+        he[0] = 35;
+        he[10] = 0x80;   // HE PHY capabilities bit 31: SU beamformer
+        var ies = Ie(0, "Demo"u8.ToArray())
+            .Concat(Ie(7, (byte)'U', (byte)'S', 0x20, 36, 4, 23))
+            .Concat(Ie(191, 0, 0, 0, 0, 0xFA, 0xFF, 0, 0, 0xFA, 0xFF, 0, 0))   // VHT: no beamformer bit; HE decides
+            .Concat(Ie(255, he))
+            // WMM parameter element: BE = AIFSN 3, ECW 4..10, TXOP 0; then BK, VI, VO
+            .Concat(Ie(221, 0x00, 0x50, 0xF2, 2, 1, 1, 0x80, 0, 0x03, 0xA4, 0, 0, 0x27, 0xA4, 0, 0, 0x42, 0x43, 0x5E, 0, 0x62, 0x32, 0x2F, 0))
+            .ToArray();
+        var r = BeaconParser.Radio(ies);
+        Assert.True(r.Beamformer);
+        Assert.Equal((3, 15, 1023, 0), (r.BeAifsn, r.BeCwMin, r.BeCwMax, r.BeTxopUs));
+        Assert.Equal("US", r.Country);
+        Assert.Equal("beamformer yes, BE AIFSN 3 CW 15-1023 TXOP 0 us, country US", r.Text);
+    }
+
+    [Fact]
+    public void Radio_PriorityTweak_ShowsAsAShorterWindow()
+    {
+        // StaEDCAParamBE = 0x5E4303 as the "priority" tweak writes it: AIFSN 3, ECW 3..4, TXOP 94 x 32 us
+        var ies = Ie(221, 0x00, 0x50, 0xF2, 2, 1, 1, 0x80, 0, 0x03, 0x43, 0x5E, 0, 0x27, 0xA4, 0, 0, 0x42, 0x43, 0x5E, 0, 0x62, 0x32, 0x2F, 0)
+            .Concat(Ie(191, 0, 0x08, 0, 0, 0xFA, 0xFF, 0, 0, 0xFA, 0xFF, 0, 0))   // VHT capabilities bit 11: SU beamformer
+            .ToArray();
+        var r = BeaconParser.Radio(ies);
+        Assert.Equal((3, 7, 15, 3008), (r.BeAifsn, r.BeCwMin, r.BeCwMax, r.BeTxopUs));
+        Assert.True(r.Beamformer);
+        Assert.Null(r.Country);
+    }
+
+    [Fact]
+    public void Radio_NothingToRead_IsEmpty()
+    {
+        var r = BeaconParser.Radio(Ie(0, "Demo"u8.ToArray()).Concat(new byte[] { 221, 40, 0 }).ToArray());   // a cut-off element at the end
+        Assert.False(r.Any);
+        Assert.Equal("", r.Text);
+        Assert.False(BeaconParser.Radio(Ie(191, 0, 0, 0, 0)).Beamformer);
+    }
+
     private static byte[] HeCap(int nss)
     {
         var d = new byte[1 + 6 + 11 + 4];

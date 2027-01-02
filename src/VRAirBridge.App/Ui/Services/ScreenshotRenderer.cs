@@ -75,6 +75,9 @@ internal static class ScreenshotRenderer
                     // tall enough for the whole sidebar: every settings card in every language, without scrolling
                     if (Try(failures, $"tall-{lang}-{theme}", () => RenderScene(dir, "running", "tall", lang, theme, exePath, DefaultWidth, TallHeight)))
                         written++;
+                    // the whole "Performance" card with the experimental options open
+                    if (Try(failures, $"perfcard-{lang}-{theme}", () => RenderScene(dir, "perfrisk", "perfcard", lang, theme, exePath, DefaultWidth, 1000)))
+                        written++;
                     if (Try(failures, $"traymenu-{lang}-{theme}", () => RenderTrayMenu(dir, lang, theme, exePath)))
                         written++;
                     // direct mode: the hotspot ends with the app, so "exit and keep the hotspot" is not offered

@@ -59,7 +59,7 @@ public sealed record ChannelReport(
         ? Loc.T("channelInfo.channelMhz", c, GoWidthMHz ?? 20, ChannelInfo.BlockOf(c)?.Name ?? Loc.T("channelInfo.not80MhzBlock"))
         : ChannelStrings.GoUnknown;
 
-    public string OccupancyLine => ChannelInfo.FormatOccupancy(Occupancy);
+    public string OccupancyLine => ChannelInfo.FormatOccupancy(Occupancy, ChannelInfo.DfsUsable);
 
     /// <summary>紧凑的邻居列表：“名字 / 信道 / 信号”，按信号强弱。</summary>
     public IEnumerable<string> NeighborLines(int max = 8) =>
@@ -87,6 +87,8 @@ public static class ChannelInfo
     private static ChannelReport? _last;
 
     public static ChannelReport? Last { get { lock (_lock) return _last; } }
+    /// <summary>The hotspot may use the offered radar channels (the "radar channels" option): their blocks are listed like the others.</summary>
+    public static bool DfsUsable { get; set; }
     public static event Action<ChannelReport>? Updated;
 
     // ================================================================ 纯函数（单元测试）
@@ -121,17 +123,27 @@ public static class ChannelInfo
     }
 
     /// <summary>一行文字：“36–48：3 个（最强 -52 dBm） · 149–161：空闲 · 52–144：DFS，热点不会使用（共 2 个）”。</summary>
-    public static string FormatOccupancy(IReadOnlyList<BlockOccupancy> occ)
+    public static string FormatOccupancy(IReadOnlyList<BlockOccupancy> occ, bool radarUsable = false)
     {
+        bool Usable(ChannelBlock b) => !b.Dfs || radarUsable && DirectApFormat.IsRadarOffered(b.First);
         var parts = new List<string>();
-        foreach (var o in occ.Where(o => !o.Block.Dfs))
+        foreach (var o in occ.Where(o => Usable(o.Block)))
             parts.Add(o.Networks == 0 ? Loc.T("common.labelValue", o.Block.Name, ChannelStrings.BlockFree) : Loc.T("channelInfo.networksStrongestDbm", o.Block.Name, o.Networks, o.StrongestDbm));
-        var dfs = occ.Where(o => o.Block.Dfs).ToList();
-        if (dfs.Count > 0)
+        // the radar blocks the hotspot does not use, run by run: "52-144", or "52-64" and "132-144" around the usable ones
+        var run = new List<BlockOccupancy>();
+        void Flush()
         {
-            int n = dfs.Sum(o => o.Networks);
-            parts.Add(Loc.T("channelInfo.text", dfs.Min(o => o.Block.First), dfs.Max(o => o.Block.Last), ChannelStrings.DfsBlock) + (n > 0 ? Loc.T("channelInfo.total", n) : ""));
+            if (run.Count == 0) return;
+            int n = run.Sum(o => o.Networks);
+            parts.Add(Loc.T("channelInfo.text", run[0].Block.First, run[^1].Block.Last, ChannelStrings.DfsBlock) + (n > 0 ? Loc.T("channelInfo.total", n) : ""));
+            run.Clear();
         }
+        foreach (var o in occ.Where(o => o.Block.Dfs))
+        {
+            if (Usable(o.Block)) Flush();
+            else run.Add(o);
+        }
+        Flush();
         return string.Join(" · ", parts);
     }
 

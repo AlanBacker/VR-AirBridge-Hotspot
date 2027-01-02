@@ -28,14 +28,30 @@ public class DirectApTests
     public void Engine_Normalize(string? setting, string expected) => Assert.Equal(expected, EnginePolicy.Normalize(setting));
 
     [Theory]
-    [InlineData("auto", false, HotspotEngine.Windows)]
-    [InlineData("auto", true, HotspotEngine.Direct)]      // the sharing driver is stuck: no reason to tell the user to restart first
-    [InlineData("windows", true, HotspotEngine.Windows)]   // the user's choice is kept (the app then says a restart is needed)
-    [InlineData("windows", false, HotspotEngine.Windows)]
-    [InlineData("direct", false, HotspotEngine.Direct)]
-    [InlineData("direct", true, HotspotEngine.Direct)]
-    [InlineData(null, true, HotspotEngine.Direct)]
-    public void Engine_Choose(string? setting, bool stuck, HotspotEngine expected) => Assert.Equal(expected, EnginePolicy.Choose(setting, stuck));
+    [InlineData("auto", false, true, HotspotEngine.Direct)]     // the default: the direct access point
+    [InlineData("auto", true, true, HotspotEngine.Direct)]
+    [InlineData("auto", false, false, HotspotEngine.Windows)]   // it does not suit (WPA3, "keep on after exit", not on this Windows, failed to start)
+    [InlineData("auto", true, false, HotspotEngine.Direct)]     // ... but the sharing driver is stuck: no reason to tell the user to restart first
+    [InlineData("windows", true, true, HotspotEngine.Windows)]  // the user's choice is kept (the app then says a restart is needed)
+    [InlineData("windows", false, true, HotspotEngine.Windows)]
+    [InlineData("direct", false, false, HotspotEngine.Direct)]
+    [InlineData("direct", true, false, HotspotEngine.Direct)]
+    [InlineData(null, false, true, HotspotEngine.Direct)]
+    [InlineData(null, true, false, HotspotEngine.Direct)]
+    public void Engine_Choose(string? setting, bool stuck, bool directSuits, HotspotEngine expected) =>
+        Assert.Equal(expected, EnginePolicy.Choose(setting, stuck, directSuits));
+
+    [Theory]
+    [InlineData(true, "WPA2", false, false, true)]
+    [InlineData(false, "WPA2", false, false, false)]   // this Windows has no direct access point
+    [InlineData(true, "WPA3", false, false, false)]    // direct is WPA2 only
+    [InlineData(true, "WPA2", true, false, false)]     // the hotspot is to stay on after the app: only Windows' own can
+    [InlineData(true, "WPA2", false, true, false)]     // it failed to start several times
+    public void Engine_DirectSuits(bool available, string auth, bool keepOnClose, bool gaveUp, bool expected) =>
+        Assert.Equal(expected, EnginePolicy.DirectSuits(available, auth, keepOnClose, gaveUp));
+
+    [Fact]
+    public void Engine_TheDefaultSettingIsAuto() => Assert.Equal(EnginePolicy.Auto, EnginePolicy.Normalize(new VRAirBridge.Core.Settings.AppSettings().Engine));
 
     [Fact]
     public void Engine_AlwaysDirect_OnlyForTheDirectSetting()

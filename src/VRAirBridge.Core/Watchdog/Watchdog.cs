@@ -74,6 +74,13 @@ public sealed class Watchdog : IDisposable
     private readonly DirectClients _directClients = new();
     /// <summary>The direct access point is used because Windows' connection sharing is stuck (setting "auto").</summary>
     private bool _directFallback;
+    /// <summary>
+    /// Setting "auto": the direct access point failed to start this often in a row; after <see cref="DirectGiveUpAfter"/>
+    /// Windows' own hotspot is used, until the user starts the hotspot or changes its settings.
+    /// </summary>
+    private int _directFailures;
+    private bool _directGaveUp;
+    private const int DirectGiveUpAfter = 3;
     /// <summary>That was said already (once per "start hotspot").</summary>
     private bool _directFallbackSaid;
     /// <summary>Once per run: an access point the last run left on the air was looked for.</summary>
@@ -98,6 +105,11 @@ public sealed class Watchdog : IDisposable
     private DateTime? _usbWaitSince;
     private string? _usbWaitLogged;
     private string? _usbNote;
+    /// <summary>When, and for which values, the adapter was last restarted for the driver tweaks (a value that does not stay must not restart it for ever).</summary>
+    private DateTime _tweakRestartAt = DateTime.MinValue;
+    private string _tweakRestartFor = "";
+
+    private string TweakSignature() => string.Join(";", DriverTweaks.Wanted(_s.Tweaks).OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => p.Key + "=" + p.Value));
     /// <summary>Until then the adapter may be away for a few seconds: its driver is switching the USB mode.</summary>
     private DateTime _usbSwitchUntil = DateTime.MinValue;
     private bool UsbSwitching => DateTime.UtcNow < _usbSwitchUntil;
@@ -137,6 +149,9 @@ public sealed class Watchdog : IDisposable
     private DateTime _sharingRecheckAt;
     /// <summary>Revert checks sharing itself: the next on → off change does not start another check.</summary>
     private bool _skipStopCheck;
+    /// <summary>Taking back the WinNAT and the IPv4 forwarding after a stop: tries so far, and when the next one is due.</summary>
+    private int _natReleaseTries;
+    private DateTime _natReleaseAt = DateTime.MinValue;
     private int _sharingGen;
 
     // ---- join monitor: WLAN AutoConfig events + IP evidence explain why a device could not join
@@ -157,6 +172,7 @@ public sealed class Watchdog : IDisposable
     {
         _store = store;
         _s = settings;
+        ChannelInfo.DfsUsable = DriverTweaks.DfsAllowed(_s.Tweaks) && EnginePolicy.Choose(_s.Engine, false, DirectSuits()) == HotspotEngine.Direct;
         _exePath = exePath;
         _isAdmin = isAdmin;
         _dhcp = new DhcpService(() => _s, store.LeasePath);
@@ -164,6 +180,7 @@ public sealed class Watchdog : IDisposable
         _pin = new ChannelPin(() => _s, SaveSettings);
         _pin.Notice += text => Raise(NotifyKind.Warning, ChannelStrings.NotifyTitle, text);
         _hc.Pin = _pin;
+        _hc.BeforeStart = BeforeStart;
         _dhcp.LeaseChanged += OnLeaseChanged;
         // the direct access point lives in this process: remember on disk that it runs, and stop it when the process dies of an error
         try { _hc.Direct.MarkerPath = Path.Combine(store.DataDirectory, SettingsStore.DirectMarkerFileName); } catch { }
@@ -298,6 +315,11 @@ public sealed class Watchdog : IDisposable
         var snap = _hc.GetSnapshot();
         bool on = snap.State == HotspotState.On;
 
+        // off and meant to be (stopped in the app or in Windows, or left over from a run that ended badly): the WinNAT
+        // and the IPv4 forwarding this app set up for internet access are taken back, before the check below looks
+        if (on) { _natReleaseTries = 0; _natReleaseAt = DateTime.MinValue; }
+        else if (snap.State == HotspotState.Off && !DesiredOn) ReleaseNat(now);
+
         if (snap.State != _lastState)
         {
             if (_lastState != HotspotState.Unknown || snap.State == HotspotState.On)
@@ -352,21 +374,25 @@ public sealed class Watchdog : IDisposable
                     : Loc.T("watchdog.dLinkDwaF18Adapter"))
                 : null;
             // A start of Windows' hotspot with the sharing driver stuck only switches the D-Link on and off: Windows ends it
-            // a second later. The direct access point does not use that driver, so "auto" starts that one instead.
+            // a second later. The direct access point does not use that driver, so "auto" starts that one instead (it is
+            // the first choice of "auto" anyway, wherever it suits).
             bool natWait = false;
             if (_flapHold) problem = Loc.T(_flapKey);
             else if (dongle == null && UsbSwitching) { problem = null; natWait = true; }   // away for a moment: its driver switches the USB mode
             else
             {
                 bool stuck = false;
-                if (!EnginePolicy.AlwaysDirect(_s.Engine))
+                bool suits = DirectSuits();
+                // Windows' connection sharing matters only where Windows' own hotspot would be used
+                if (EnginePolicy.Choose(_s.Engine, false, suits) == HotspotEngine.Windows)
                 {
                     if (_isAdmin && _icsNat.Update(IcsNatDriver.Probe(), DateTime.UtcNow)) stuck = true;
                     else if (_icsNat.Pending) natWait = true;
                 }
-                var engine = EnginePolicy.Choose(_s.Engine, stuck);
+                var engine = EnginePolicy.Choose(_s.Engine, stuck, suits);
                 if (engine == HotspotEngine.Direct && !DirectAp.Available) engine = HotspotEngine.Windows;
                 _hc.Engine = engine;
+                ChannelInfo.DfsUsable = engine == HotspotEngine.Direct && DriverTweaks.DfsAllowed(_s.Tweaks);   // Windows' own hotspot never uses a radar channel
                 _directFallback = stuck && engine == HotspotEngine.Direct;
                 if (stuck && engine != HotspotEngine.Direct) problem = StuckText();
                 else if (!natWait && dongle != null && dongle.IsDisabled)
@@ -747,6 +773,143 @@ public sealed class Watchdog : IDisposable
     }
 
     /// <summary>
+    /// Writes the driver values of the tweaks that are switched on and puts back those of the ones that are not (see
+    /// <see cref="DriverTweaks"/>). Returns whether the driver key changed, and what could not be written.
+    /// </summary>
+    private (bool Changed, IReadOnlyList<string> Failed) ApplyDriverTweaks(DongleInfo dongle)
+    {
+        var none = new Dictionary<string, string>();
+        if (UsbModeControl.Read(dongle.Guid) == null) return (false, Array.Empty<string>());   // no driver key: nothing can be read or remembered
+        // values written for another adapter: that one gets them back
+        foreach (var other in DriverTweaks.MarkedAdapters().Where(g => !SameAdapter(g, dongle.Guid))) DriverTweaks.Apply(other, none);
+        var r = DriverTweaks.Apply(dongle.Guid, DriverTweaks.Wanted(_s.Tweaks));
+        if (r.Plan.Writes.Count > 0)
+        {
+            Logger.Info(Loc.T("tweak.written", DriverTweaks.Describe(_s.Tweaks, driverKeyOnly: true)));
+            Logger.Debug("driver values: " + string.Join(", ", r.Plan.Writes.Select(w => w.Name + "=" + (w.Value ?? "(default)"))));
+        }
+        foreach (var x in r.Failed) Logger.Warn(Loc.T("tweak.writeFailed", x));
+        return (r.Changed, r.Failed);
+    }
+
+    /// <summary>
+    /// Before every start: the driver reads the tweaks' values only when the adapter starts, so the adapter restarts once
+    /// when they changed. false = it restarts now, the next round goes on.
+    /// </summary>
+    private async Task<bool> EnsureDriverTweaksAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        if (!_isAdmin) return true;
+        var (changed, _) = ApplyDriverTweaks(dongle);
+        if (!changed) return true;
+        if (DateTime.UtcNow - _tweakRestartAt < TimeSpan.FromMinutes(3) && _tweakRestartFor == TweakSignature())
+        {
+            // the same values written a moment ago and different again: the driver changes them back by itself, restarting again would not end
+            Logger.Warn(Loc.T("tweak.notKept"));
+            return true;
+        }
+        _tweakRestartAt = DateTime.UtcNow;
+        _tweakRestartFor = TweakSignature();
+        PublishBusy(Loc.T("tweak.restartingAdapter"));
+        await RestartDongleAsync(dongle, ct);
+        _nextRetry = DateTime.UtcNow.AddSeconds(2);
+        return false;
+    }
+
+    // ------------------------------------------------------------------ radar channels: the driver's region
+
+    /// <summary>The hotspot that starts next is the direct one on a radar channel.</summary>
+    private bool WantsRadarRegion() =>
+        _hc.Engine == HotspotEngine.Direct && DirectApFormat.BandId(_s.Band) == DirectApFormat.Band5
+        && DirectApFormat.IsRadarOffered(DirectApFormat.ChannelToUse(_s.Channel.Direct, 0, DriverTweaks.DfsAllowed(_s.Tweaks)));
+
+    /// <summary>
+    /// The running driver of this D-Link still has the region of the radar channels: the app set it, and the adapter has
+    /// not started anew since (only Windows' own note of that counts: this app may have been restarted meanwhile).
+    /// </summary>
+    private bool RadarRegionActive(DongleInfo dongle)
+    {
+        var r = _s.Revert;
+        if (r.RadarRegionFor.Length == 0) return false;
+        DateTime? arrived = AdapterControl.LastArrivalUtc(dongle.PnpId);
+        if (_dongleEnabledAt is DateTime own && (arrived == null || own > arrived)) arrived = own;
+        bool active = SameAdapter(r.RadarRegionFor, dongle.Guid) && r.RadarRegionAtUtc is DateTime at && !(arrived > at);
+        if (!active) ClearRadarRegion();
+        return active;
+    }
+
+    /// <summary>The driver still has the region of the radar channels, and the hotspot that starts next is not on one.</summary>
+    private bool RadarRegionToLeave(DongleInfo? dongle = null)
+    {
+        if (_s.Revert.RadarRegionFor.Length == 0 || WantsRadarRegion()) return false;
+        dongle ??= DongleInfo.Find();
+        return dongle != null && !dongle.IsDisabled && RadarRegionActive(dongle);
+    }
+
+    private void ClearRadarRegion()
+    {
+        if (_s.Revert.RadarRegionFor.Length == 0 && _s.Revert.RadarRegionAtUtc == null) return;
+        _s.Revert.RadarRegionFor = "";
+        _s.Revert.RadarRegionAtUtc = null;
+        SaveSettings();
+    }
+
+    /// <summary>
+    /// Right before a hotspot starts: the direct access point on <paramref name="channel"/> (0 = the driver's choice),
+    /// or Windows' own. A radar channel: the running driver is told the region that has them
+    /// (<see cref="DriverControl.SetRegion"/>). Anything else while the driver still has that region: not now, because
+    /// the driver would refuse the channel and then choose a radar channel by itself; the next round restarts the
+    /// adapter first.
+    /// </summary>
+    private string? BeforeStart(bool direct, int channel)
+    {
+        bool radar = direct && DirectApFormat.IsRadarOffered(channel);
+        if (!radar && _s.Revert.RadarRegionFor.Length == 0) return null;   // the usual case: nothing to look up
+        var dongle = DongleInfo.Find();
+        if (dongle == null || dongle.IsDisabled) return null;
+        if (!radar) return RadarRegionActive(dongle) ? Loc.T("radar.restoring") : null;
+        if (!_isAdmin) { Logger.Warn(Loc.T("radar.failed", Loc.T("tweak.needAdmin"))); return null; }
+        // the note first: once the command is out the driver may have the region, whatever comes back
+        _s.Revert.RadarRegionFor = dongle.Guid;
+        _s.Revert.RadarRegionAtUtc = DateTime.UtcNow;
+        SaveSettings();
+        var (sent, err) = DriverControl.SetRegion(dongle.Guid, dongle.DriverVersion, DriverControl.RadarRegion);
+        if (!sent) ClearRadarRegion();
+        if (err == null) Logger.Info(Loc.T("radar.set"));
+        else Logger.Warn(Loc.T("radar.failed", err));   // the driver refuses the channel then, and the hotspot starts on a channel of its choice
+        return null;
+    }
+
+    /// <summary>
+    /// The region of the radar channels has none of the ordinary 5 GHz channels, and the driver keeps it until the
+    /// adapter restarts. So the adapter is restarted as soon as the hotspot is not to run on a radar channel any more:
+    /// when it is stopped, when the app exits, on "Revert", and before a start on another channel.
+    /// </summary>
+    private async Task RestoreRegionAsync(DongleInfo? dongle, CancellationToken ct)
+    {
+        dongle ??= DongleInfo.Find();
+        if (dongle == null || dongle.IsDisabled || !RadarRegionActive(dongle)) return;   // not there or switched off: it starts anew anyway
+        if (!_isAdmin) { Logger.Debug("radar region: no administrator rights, the adapter is not restarted"); return; }
+        Logger.Info(Loc.T("radar.restoring"));
+        await RestartDongleAsync(dongle, ct);
+        ClearRadarRegion();
+    }
+
+    /// <summary>
+    /// Channel setting "emptiest": the PC's other Wi-Fi adapter scans before the direct access point starts, unless the
+    /// last scan is recent. The D-Link itself never scans for this.
+    /// </summary>
+    private async Task ScanForChannelAsync(DongleInfo dongle, CancellationToken ct)
+    {
+        if (_hc.Engine != HotspotEngine.Direct || _s.Channel.Direct != DirectApFormat.ChannelEmptiest) return;
+        if (DirectApFormat.BandId(_s.Band) != DirectApFormat.Band5) return;
+        if (ChannelInfo.Last is { Error: null, ScannerName: not null } last && DateTime.Now - last.Time < TimeSpan.FromMinutes(2)) return;
+        PublishBusy(Loc.T("direct.scanning"));
+        try { await ChannelInfo.ScanAsync(null, dongle.Guid, allowDongle: false, _s.Ssid, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { Logger.Debug("channel scan: " + ex.Message); }
+    }
+
+    /// <summary>
     /// Before every start: the D-Link's driver is told the USB mode the user chose, and the start waits until the adapter
     /// has settled in it (see <see cref="UsbModePolicy"/>). false = not now, the next round goes on.
     /// </summary>
@@ -828,9 +991,19 @@ public sealed class Watchdog : IDisposable
         {
             if (!await WaitSettledAsync(dongle, ct)) return;   // the D-Link left meanwhile: the next round deals with it
             GuardDongle(dongle);
+            if (!await EnsureDriverTweaksAsync(dongle, ct)) return;   // the adapter restarts with its new settings: the next round goes on
             if (!await EnsureUsbModeAsync(dongle, ct)) return;   // switching the USB mode: the next round goes on
+            if (RadarRegionToLeave(dongle))
+            {
+                // the adapter restarts with its own region: the next round goes on
+                PublishBusy(Loc.T("radar.restoring"));
+                await RestoreRegionAsync(dongle, ct);
+                _nextRetry = DateTime.UtcNow.AddSeconds(2);
+                return;
+            }
             await PrepareDongleAsync(dongle, ct);
             if (!await WaitSettledAsync(dongle, ct)) return;
+            await ScanForChannelAsync(dongle, ct);
             PublishBusy(Loc.T("watchdog.startingHotspot"));
             await _hc.StartAsync(_s, ct);
             // "Success" is not enough: with a crashed ICS service the hotspot is off again within two seconds
@@ -841,6 +1014,7 @@ public sealed class Watchdog : IDisposable
             _radioOffRetries = 0;
             _notReadyRounds = 0;
             _wentOff = 0;
+            if (_hc.DirectActive) _directFailures = 0;
             Logger.Ok(Loc.T("watchdog.hotspotStarted"));
             _beacon = null;
             _beaconDueAt = DateTime.UtcNow.AddSeconds(8);
@@ -935,6 +1109,20 @@ public sealed class Watchdog : IDisposable
 
         _failures++;
         _waitNote = null;
+        // "auto" on the direct access point and it does not start: Windows' own hotspot is used instead (not while
+        // Windows' connection sharing is stuck: that one would not stay on at all)
+        if (_hc.Engine == HotspotEngine.Direct && !_directFallback && !_directGaveUp && EnginePolicy.Normalize(_s.Engine) == EnginePolicy.Auto
+            && ++_directFailures >= DirectGiveUpAfter)
+        {
+            _directGaveUp = true;
+            _failures = 0;
+            _lastError = null;
+            _nextRetry = DateTime.UtcNow.AddSeconds(2);
+            Logger.Error(msg);
+            Logger.Warn(Loc.T("direct.gaveUp"));
+            Raise(NotifyKind.Warning, Loc.T("direct.gaveUpTitle"), Loc.T("direct.gaveUp"));
+            return;
+        }
         if (he?.WentOff == true)
         {
             _wentOff++;
@@ -1127,6 +1315,7 @@ public sealed class Watchdog : IDisposable
             {
                 Logger.Write(res.Info.IsFull ? LogLevel.Ok : LogLevel.Warn,
                     Loc.T("watchdog.beaconCheck", res.ScannerName, res.Summary) + (res.Info.IsFull ? Loc.T("watchdog.fullSpeed") : Loc.T("watchdog.notFullSpeed")));
+                if (res.Radio is { Any: true } radio) Logger.Debug("beacon: " + radio.Text);
                 if (res.SameChannelOthers.Count > 0)
                     Logger.Info(Loc.T("watchdog.otherWiFiNetworksSame", res.SameChannelOthers.Count, string.Join(", ", res.SameChannelOthers.Take(6))));
             }
@@ -1260,6 +1449,8 @@ public sealed class Watchdog : IDisposable
             hints.Add(Loc.T("watchdog.hotspotRunningNotDLink", go?.Description));
         if (snap.State == HotspotState.On && _hc.DirectActive && _directFallback)
             hints.Add(Loc.T("direct.hintFallback"));
+        if (snap.State == HotspotState.On && !_hc.DirectActive && _directGaveUp && EnginePolicy.Normalize(_s.Engine) == EnginePolicy.Auto)
+            hints.Add(Loc.T("direct.gaveUp"));
         if (snap.State == HotspotState.On && _hc.DirectActive && !DirectApFormat.AuthSupported(_s.Auth))
             hints.Add(Loc.T("direct.wpa2Only"));
         if (_rx?.Compare.Weak == true)
@@ -1409,6 +1600,19 @@ public sealed class Watchdog : IDisposable
         }
     }
 
+    /// <summary>
+    /// The hotspot is off: this app's WinNAT and the IPv4 forwarding it switched on (also on the uplink adapter) are
+    /// taken back. Needs administrator rights. A few tries, half a minute apart, then it is left to "Revert".
+    /// </summary>
+    private void ReleaseNat(DateTime now)
+    {
+        if (!_isAdmin || _natReleaseTries >= 3 || now < _natReleaseAt || !_nat.HoldsChanges) return;
+        _natReleaseTries++;
+        _natReleaseAt = now.AddSeconds(30);
+        try { _nat.Release(); }
+        catch (Exception ex) { Logger.Debug("nat release: " + ex.Message); }
+    }
+
     /// <summary>After a stop (in the background): waits up to 15 s for Windows to turn ICS sharing and IPv4 forwarding off, then logs / notifies.</summary>
     private void StartSharingCheck()
     {
@@ -1471,7 +1675,7 @@ public sealed class Watchdog : IDisposable
                 + (_hc.DirectActive ? Loc.T("direct.suffix") : "") + (DesiredOn ? "" : Loc.T("watchdog.notStartedByApp"));
         }
         else if (_flapHold) { state = OverallState.Error; detail = Loc.T(_flapKey); }
-        else if (DesiredOn && _icsNat.Stuck && (EnginePolicy.Choose(_s.Engine, true) != HotspotEngine.Direct || !DirectAp.Available)) { state = OverallState.Error; detail = StuckText(); }
+        else if (DesiredOn && _icsNat.Stuck && (EnginePolicy.Choose(_s.Engine, true, DirectSuits()) != HotspotEngine.Direct || !DirectAp.Available)) { state = OverallState.Error; detail = StuckText(); }
         else if (!DesiredOn) { state = OverallState.Stopped; detail = Loc.T("watchdog.clickStartHotspotTurnIt"); }
         else if (_waitNote != null && (dongle != null ? !dongle.IsDisabled : UsbSwitching)) { state = OverallState.Starting; detail = _waitNote; }
         else if (_failures > 0 && dongle != null && !dongle.IsDisabled)
@@ -1621,6 +1825,8 @@ public sealed class Watchdog : IDisposable
         _flap.Reset();
         _guardDone = false;
         _directFallbackSaid = false;
+        _directFailures = 0;
+        _directGaveUp = false;
         Logger.Info(Loc.T("watchdog.userClickedStartHotspot"));
         Wake();
         await Task.CompletedTask;
@@ -1634,6 +1840,8 @@ public sealed class Watchdog : IDisposable
         _dhcp.StopServer(Loc.T("watchdog.stoppedByUser"));
         try { await _hc.StopAsync(); }
         catch (Exception ex) { Logger.Error(Loc.T("watchdog.failedStopHotspot") + ex.Message); }
+        try { await RestoreRegionAsync(null, CancellationToken.None); }
+        catch (Exception ex) { Logger.Debug("radar region: " + ex.Message); }
         return true;
     });
 
@@ -1654,14 +1862,16 @@ public sealed class Watchdog : IDisposable
         _s.Band = band;
         _s.Auth = auth;
         if (engine != null) _s.Engine = EnginePolicy.Normalize(engine);
+        _directFailures = 0;
+        _directGaveUp = false;
         // kept also while 2.4 GHz is chosen (it is simply not used there): the choice is back when 5 GHz is
-        _s.Channel.Direct = DirectApFormat.ChannelFor(DirectApFormat.Band5, directChannel ?? _s.Channel.Direct);
+        _s.Channel.Direct = DirectApFormat.ChannelSetting(directChannel ?? _s.Channel.Direct);
         Logger.RegisterSecret(password);
         if (oldPw != password) Logger.ForgetSecret(oldPw);
         bool saved = before != (_s.Ssid, _s.Password, _s.Band, _s.Auth, EnginePolicy.Normalize(_s.Engine), _s.Channel.Direct);
         SaveSettings();
         if (before.Item5 != EnginePolicy.Normalize(_s.Engine) || before.Item6 != _s.Channel.Direct)
-            Logger.Info(Loc.T("direct.engineSet", EngineStrings.Name(_s.Engine), _s.Channel.Direct > 0 ? _s.Channel.Direct.ToString() : Loc.T("direct.channelAuto")));
+            Logger.Info(Loc.T("direct.engineSet", EngineStrings.Name(_s.Engine), EngineStrings.ChannelName(_s.Channel.Direct)));
         try
         {
             bool changed = await LeaveOtherEngineAsync();
@@ -1685,6 +1895,18 @@ public sealed class Watchdog : IDisposable
             // Windows' hotspot with its sharing driver stuck would be switched off again a second later: the next round says so instead
             if (DesiredOn && _hc.Engine == HotspotEngine.Windows && _icsNat.Stuck)
             {
+                _nextRetry = DateTime.MinValue;
+                Wake();
+                return null;
+            }
+            if (DesiredOn && RadarRegionToLeave())
+            {
+                // off the radar channels: the adapter restarts with its own region first, in the watchdog's own round
+                _dhcp.StopServer(Loc.T("direct.applying"));
+                _lastState = HotspotState.Off;   // stopped on purpose: not "stopped unexpectedly"
+                _onSince = null;
+                _beacon = null;
+                _beaconNote = null;
                 _nextRetry = DateTime.MinValue;
                 Wake();
                 return null;
@@ -1714,10 +1936,13 @@ public sealed class Watchdog : IDisposable
     private static string StuckText() =>
         Loc.T("ics.natDriverStuck") + (DirectAp.Available ? Loc.T("ics.natDriverStuckTryDirect") : "");
 
+    /// <summary>Setting "auto" may use the direct access point (see <see cref="EnginePolicy.DirectSuits"/>).</summary>
+    private bool DirectSuits() => EnginePolicy.DirectSuits(DirectAp.Available, _s.Auth, _s.KeepHotspotOnClose, _directGaveUp);
+
     /// <summary>The engine a start would use right now (the direct one also while Windows' sharing driver is stuck).</summary>
     private HotspotEngine WantedEngine()
     {
-        var e = EnginePolicy.Choose(_s.Engine, _icsNat.Stuck);
+        var e = EnginePolicy.Choose(_s.Engine, _icsNat.Stuck, DirectSuits());
         return e == HotspotEngine.Direct && !DirectAp.Available ? HotspotEngine.Windows : e;
     }
 
@@ -1729,7 +1954,7 @@ public sealed class Watchdog : IDisposable
     {
         var want = WantedEngine();
         // "fallback" = direct only because Windows' sharing is stuck; kept right also when the setting alone changed
-        bool fallback = want == HotspotEngine.Direct && !EnginePolicy.AlwaysDirect(_s.Engine);
+        bool fallback = want == HotspotEngine.Direct && EnginePolicy.Choose(_s.Engine, false, DirectSuits()) == HotspotEngine.Windows;
         if (!DesiredOn || _hc.StateQuiet() != HotspotState.On)
         {
             _hc.Engine = want;
@@ -1761,6 +1986,9 @@ public sealed class Watchdog : IDisposable
 
     /// <summary>Test builds only: the direct access point uses this name and passphrase instead of the settings (null = the settings again).</summary>
     public void SetDirectOverride((string Ssid, string Passphrase)? o) => _hc.DirectOverride = o;
+
+    /// <summary>Test builds only: every start of the direct access point fails from now on (false = works again).</summary>
+    public void SetDirectFails(bool fails) => _hc.DirectFailsForTest = fails;
 
     /// <summary>
     /// 允许 / 禁止连接的设备访问互联网（internet.allow），立即生效，不重开热点：
@@ -1836,6 +2064,60 @@ public sealed class Watchdog : IDisposable
         _nextRetry = DateTime.UtcNow.AddSeconds(2);
         return (true, Loc.T(usb3 ? "usb.appliedUsb3" : "usb.appliedUsb2") + (wasOn || DesiredOn ? Loc.T("usb.hotspotBackSoon") : ""));
     });
+
+    /// <summary>
+    /// The driver tweaks. The driver reads them when the adapter starts, so a running hotspot is stopped properly first,
+    /// the adapter restarts once, and the watchdog starts the hotspot again.
+    /// </summary>
+    public Task<(bool Ok, string Message)> SetTweaksAsync(TweakSettings tweaks) => RunOpAsync(Loc.T("tweak.applying"), async () =>
+    {
+        if (!_isAdmin) return (false, Loc.T("tweak.needAdmin"));
+        int channelBefore = DirectApFormat.ChannelToUse(_s.Channel.Direct, 0, DriverTweaks.DfsAllowed(_s.Tweaks));
+        _s.Tweaks = tweaks.Copy();
+        ChannelInfo.DfsUsable = _hc.Engine == HotspotEngine.Direct && DriverTweaks.DfsAllowed(_s.Tweaks);
+        SaveSettings();
+        Logger.Info(Loc.T("tweak.setting", DriverTweaks.Describe(_s.Tweaks)));
+        var dongle = DongleInfo.Find();
+        if (dongle == null || dongle.IsDisabled || UsbModeControl.Read(dongle.Guid) == null) return (true, Loc.T("tweak.savedForNextStart"));
+        bool write = DriverTweaks.Plan(DriverTweaks.Wanted(_s.Tweaks), n => UsbModeControl.ReadValue(dongle.Guid, n), DriverTweaks.ReadOriginals(dongle.Guid)).RestartAdapter;
+        // the radar channels switched off while the hotspot is on one (or on again): it moves with a restart of its own
+        bool moves = _hc.DirectActive && channelBefore != DirectApFormat.ChannelToUse(_s.Channel.Direct, 0, DriverTweaks.DfsAllowed(_s.Tweaks));
+        if (!write && !moves) return (true, Loc.T("tweak.saved"));
+        bool wasOn = _hc.GetSnapshot().State == HotspotState.On;
+        if (wasOn)
+        {
+            _dhcp.StopServer(Loc.T("tweak.title"));
+            try { await _hc.StopAsync(); }
+            catch (Exception ex) { Logger.Error(Loc.T("watchdog.failedStopHotspot") + ex.Message); return (false, Loc.T("watchdog.failedStopHotspot") + ex.Message); }
+            _lastState = HotspotState.Off;   // stopped on purpose: not "stopped unexpectedly"
+            _onSince = null;
+            _beacon = null;
+            _beaconNote = null;
+        }
+        var (changed, failed) = ApplyDriverTweaks(dongle);
+        if (changed)
+        {
+            _tweakRestartAt = DateTime.UtcNow;
+            _tweakRestartFor = TweakSignature();
+            await RestartDongleAsync(dongle, CancellationToken.None);
+        }
+        _nextRetry = DateTime.UtcNow.AddSeconds(2);
+        if (failed.Count > 0) return (false, Loc.T("tweak.writeFailed", string.Join("; ", failed)));
+        return (true, Loc.T(changed ? "tweak.applied" : "tweak.saved") + (wasOn || DesiredOn ? Loc.T("usb.hotspotBackSoon") : ""));
+    });
+
+    /// <summary>
+    /// Latency test: echo requests to one device on the hotspot (the first one online when none is named). null = no
+    /// device to test.
+    /// </summary>
+    public async Task<(string Target, LatencyResult Result)?> TestLatencyAsync(string? ip = null, int count = 200, IProgress<int>? progress = null, CancellationToken ct = default)
+    {
+        ip ??= Status.Clients.FirstOrDefault(c => c.Online && !string.IsNullOrEmpty(c.Ip))?.Ip;
+        if (ip == null || !System.Net.IPAddress.TryParse(ip, out var addr)) return null;
+        var r = await LatencyProbe.RunAsync(addr, count, progress: progress, ct: ct);
+        Logger.Info(Loc.T("latency.log", ip, r.Average.ToString("0.0"), r.Jitter.ToString("0.0"), r.P99.ToString("0.0"), r.Max.ToString("0.0"), r.LossPercent.ToString("0.#")));
+        return (ip, r);
+    }
 
     /// <summary>设置“钉住到网络（实验）”。空 = 不钉住（立即断开 D-Link 的钉住连接，热点不动）；否则下次启动热点时生效。</summary>
     public Task<string> SetPinSsidAsync(string? ssid) => RunOpAsync(Loc.T("watchdog.savingChannelSettings"), async () =>
@@ -1936,7 +2218,9 @@ public sealed class Watchdog : IDisposable
         _skipStopCheck = true;   // checked below, with the result in the report
         _dhcp.StopServer(Loc.T("watchdog.revert"));
         try { await _hc.StopAsync(); } catch { }
+        try { await RestoreRegionAsync(null, CancellationToken.None); } catch { }
         var report = await Reverter.RunAsync(_s, SaveSettings);
+        ChannelInfo.DfsUsable = _hc.Engine == HotspotEngine.Direct && DriverTweaks.DfsAllowed(_s.Tweaks);
         // ICS sharing and IPv4 forwarding must be off again (otherwise VPNs such as WireGuard still fail)
         var rep = await SharingCheck.WaitUntilCleanAsync(() => SharingCheck.Check(_s), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(2.5));
         if (rep != null)
@@ -1964,6 +2248,14 @@ public sealed class Watchdog : IDisposable
                 if (DesiredOn) DirectResume.Write(_directResumePath, DateTime.UtcNow);
             }
             try { await _hc.StopAsync().WaitAsync(TimeSpan.FromSeconds(20)); } catch (Exception ex) { Logger.Warn(Loc.T("watchdog.failedStopHotspotExit") + ex.Message); }
+            try { await RestoreRegionAsync(null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)); }
+            catch (Exception ex) { Logger.Debug("radar region: " + ex.Message); }
+            // the hotspot is off now: nothing of its internet access is left behind on the PC
+            if (_isAdmin && _nat.HoldsChanges)
+            {
+                try { await Task.Run(() => _nat.Release()).WaitAsync(TimeSpan.FromSeconds(20)); }
+                catch (Exception ex) { Logger.Debug("nat release: " + ex.Message); }
+            }
         }
         else Logger.Info(Loc.T("watchdog.appExitingHotspotStays"));
     }

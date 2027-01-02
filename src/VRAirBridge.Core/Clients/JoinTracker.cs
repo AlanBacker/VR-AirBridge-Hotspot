@@ -373,8 +373,10 @@ public sealed class JoinTracker
         {
             var a = d.Current;
             if (a == null || a.LeftAt != null || ctx.Present.Contains(d.Mac)) continue;
-            // listed before, now gone for a while: left without an event
-            var since = d.LastPresent ?? (a.Synthetic ? a.Start : (DateTime?)null);
+            // listed before, now gone for a while: left without an event. "Listed" counts for this attempt only: after a
+            // restart of the hotspot a device is back within a second or two, before the client list shows it again,
+            // and the time it was last listed belongs to the connection the restart ended.
+            var since = d.LastPresent is { } listed && listed >= a.Start ? listed : a.Synthetic ? a.Start : (DateTime?)null;
             if (since != null && now - since.Value > TimeSpan.FromSeconds(20) && (a.AuthAt != null || a.Synthetic))
                 Leave(d, now - Settle);
         }

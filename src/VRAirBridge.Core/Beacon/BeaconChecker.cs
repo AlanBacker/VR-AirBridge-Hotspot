@@ -11,10 +11,33 @@ public sealed record BeaconInfo(int Channel, int FreqMHz, int WidthMHz, string P
     public bool IsFull => WidthMHz >= 80 && Streams >= 2 && Phy == "802.11ax" && FreqMHz > 5000;
 }
 
+/// <summary>
+/// What a beacon says about the things the driver tweaks change (null = the beacon does not carry it).
+/// </summary>
+/// <param name="Beamformer">The access point can beamform to one device (HE, else VHT "SU beamformer").</param>
+/// <param name="BeAifsn">Best-effort traffic of the devices: slots to wait before the contention window.</param>
+/// <param name="BeCwMin">Its contention window, smallest and largest (slots).</param>
+/// <param name="BeTxopUs">Its longest burst, microseconds (0 = one frame).</param>
+/// <param name="Country">The country code the access point announces.</param>
+public sealed record BeaconRadio(bool? Beamformer, int? BeAifsn, int? BeCwMin, int? BeCwMax, int? BeTxopUs, string? Country)
+{
+    public bool Any => Beamformer != null || BeCwMin != null || Country != null;
+
+    public string Text => string.Join(", ", new[]
+    {
+        Beamformer is bool b ? "beamformer " + (b ? "yes" : "no") : null,
+        BeCwMin is int lo ? $"BE AIFSN {BeAifsn} CW {lo}-{BeCwMax} TXOP {BeTxopUs} us" : null,
+        Country != null ? "country " + Country : null,
+    }.Where(x => x != null));
+}
+
 public sealed record BeaconResult(
     string Ssid, string Bssid, BeaconInfo Info, int Rssi,
     IReadOnlyList<string> SameChannelOthers, string ScannerName, DateTime Time)
 {
+    /// <summary>Beamforming, contention window and country as the beacon has them.</summary>
+    public BeaconRadio? Radio { get; init; }
+
     public string Summary =>
         Loc.T("beacon.channelMhzWidthMhzSpatial", Info.Channel, Info.FreqMHz, Info.WidthMHz, Info.Phy, Info.Streams, Rssi);
 }
@@ -78,6 +101,39 @@ public static class BeaconParser
         return new BeaconInfo(ch, mhz, width, phy, streams);
     }
 
+    /// <summary>Beamforming, the devices' best-effort contention settings and the country code of a beacon.</summary>
+    public static BeaconRadio Radio(byte[] ies)
+    {
+        bool? vhtBf = null, heBf = null;
+        int? aifsn = null, cwMin = null, cwMax = null, txop = null;
+        string? country = null;
+        int i = 0;
+        while (i + 2 <= ies.Length)
+        {
+            int id = ies[i], len = ies[i + 1], p = i + 2;
+            if (p + len > ies.Length) break;
+            if (id == 7 && len >= 2 && ies[p] is >= 0x20 and < 0x7F && ies[p + 1] is >= 0x20 and < 0x7F)
+                country = ((char)ies[p]).ToString() + (char)ies[p + 1];
+            else if (id == 191 && len >= 4) vhtBf = (ies[p + 1] & 0x08) != 0;                       // VHT capabilities, bit 11
+            else if (id == 255 && len >= 12 && ies[p] == 35) heBf = (ies[p + 10] & 0x80) != 0;     // HE PHY capabilities, bit 31
+            else if (id == 221 && len >= 24 && ies[p] == 0x00 && ies[p + 1] == 0x50 && ies[p + 2] == 0xF2 && ies[p + 3] == 2 && ies[p + 4] == 1)
+            {
+                // WMM parameter element: four records "ACI/AIFSN, ECWmin | ECWmax << 4, TXOP limit (32 us)" from byte 8
+                for (int r = p + 8; r + 4 <= p + len; r += 4)
+                {
+                    if (((ies[r] >> 5) & 3) != 0) continue;   // best effort is ACI 0
+                    aifsn = ies[r] & 0x0F;
+                    cwMin = (1 << (ies[r + 1] & 0x0F)) - 1;
+                    cwMax = (1 << (ies[r + 1] >> 4)) - 1;
+                    txop = (ies[r + 2] | (ies[r + 3] << 8)) * 32;
+                    break;
+                }
+            }
+            i = p + len;
+        }
+        return new BeaconRadio(heBf ?? vhtBf, aifsn, cwMin, cwMax, txop, country);
+    }
+
     /// <summary>MCS/NSS 映射：每 2 位一组，值 3 = 不支持该空间流。</summary>
     private static int CountNss(int map)
     {
@@ -124,6 +180,6 @@ public static class BeaconChecker
         var same = all.Where(b => MacUtil.Normalize(b.Bssid) != target && (int)(b.FreqKHz / 1000) == info.FreqMHz)
                       .Select(b => string.IsNullOrEmpty(b.Ssid) ? b.Bssid : b.Ssid)
                       .Distinct().ToList();
-        return (new BeaconResult(hit.Ssid, hit.Bssid, info, hit.Rssi, same, scanner.Description, DateTime.Now), null);
+        return (new BeaconResult(hit.Ssid, hit.Bssid, info, hit.Rssi, same, scanner.Description, DateTime.Now) { Radio = BeaconParser.Radio(hit.Ies) }, null);
     }
 }

@@ -22,10 +22,12 @@ No Meta software is needed, and the PC's own Wi-Fi stays connected.
 - **Simple view**: one power button with the hotspot's name, password and connected devices. Every panel and setting is in the detailed view.
 - **Hotspot check**: reads channel, width, protocol and spatial streams from the hotspot's real beacon (needs a second Wi-Fi adapter).
 - **Own DHCP and NAT**: devices get an address and internet without relying on Windows ICS.
-- **Direct mode**: when Windows' connection sharing is stuck (every hotspot is switched off a second after it starts, and only restarting the PC used to help), the app starts the hotspot without it. Direct mode can also be used all the time, with a 5 GHz channel of your choice.
+- **Direct mode** (the default): the app starts the hotspot through the Wi-Fi service itself, without Windows' connection sharing. So it is not affected when that is stuck (every hotspot switched off a second after it starts, until the PC is restarted), and you can choose the 5 GHz channel. Windows' Mobile hotspot is still there for WPA3 and for keeping the hotspot on after the app exits.
 - **Internet switch**: turn off *Let devices use the internet* for LAN only; streaming keeps working.
 - **Bundled driver**: *Install driver* restores the driver that Meta's uninstaller removes.
 - **Channel panel**: nearby 5 GHz networks per 80 MHz block.
+- **Performance**: in direct mode the channel setting *Least busy* picks the emptiest 5 GHz block from a scan of nearby Wi-Fi. *Beamforming* focuses the signal on the connected device, and the *Latency test* sends 200 pings to the headset.
+- **Experimental options** (they can break local radio rules; use is your own responsibility): no transmit power limit, adaptivity off, and the radar (DFS) channels 100–128 in direct mode. The adapter does not detect radar.
 - **Watchdog and tray**: a dropped hotspot is restarted, and the app keeps running in the tray.
 - **USB 3 mode**: runs the adapter as a USB 3 device for higher bitrates, on by default. If a USB socket cannot hold it, the app goes back to USB 2.0 by itself.
 - **Join help**: the device list says why a phone could not join (wrong password, dropped right after joining, no address). **Join by QR** shows a code to scan instead of typing the password.
@@ -54,7 +56,7 @@ To remove it, uninstall it in **Settings → Apps**; it undoes its system change
 <table>
   <tr>
     <td align="center" width="50%"><img src="docs/images/start-en-light.png" alt="Get started page, light theme"><br>Setup</td>
-    <td align="center" width="50%"><img src="docs/images/running-en-dark.png" alt="Detailed view: hotspot running at full speed on channel 149, two devices connected"><br>Detailed view</td>
+    <td align="center" width="50%"><img src="docs/images/perf-en-dark.png" alt="Detailed view: hotspot running on channel 44, Performance section open"><br>Detailed view</td>
   </tr>
   <tr>
     <td align="center"><img src="docs/images/channel-en-dark.png" alt="Channel panel"><br>Channel</td>
@@ -77,8 +79,11 @@ Settings live in `%LocalAppData%\VRAirBridgeHotspot\config.json` (logs too), and
 | `band` | `5GHz` | `5GHz`, `2.4GHz` or `Auto` |
 | `internet.allow` | `true` | `false` = LAN only |
 | `usb3` | `true` | `false` = always run the adapter as a USB 2.0 device |
-| `engine` | `auto` | What starts the hotspot: `windows` = Windows' Mobile hotspot, `direct` = direct mode, `auto` = Windows, and direct mode while Windows' connection sharing is stuck |
-| `channel.direct` | `0` | 5 GHz channel in direct mode (`0` = the adapter chooses) |
+| `engine` | `auto` | What starts the hotspot: `direct` = direct mode, `windows` = Windows' Mobile hotspot, `auto` = direct mode; Windows' Mobile hotspot for WPA3, for *Keep the hotspot on after exit*, or when direct mode cannot start |
+| `channel.direct` | `0` | 5 GHz channel in direct mode (`0` = the adapter chooses, `-1` = least busy) |
+| `tweaks.beamforming` | `false` | `true` = beamforming on |
+| `tweaks.riskAccepted` | `false` | `true` = experimental options on. Only then do `tweaks.noPowerLimit`, `tweaks.noAdaptivity`, `tweaks.dfs` (radar channels 100–128) and `tweaks.extra` count |
+| `tweaks.extra` | `{}` | Other settings of the adapter's driver, as `"name": "number"`. Used only while `tweaks.riskAccepted` is `true`; a removed entry gets its old value back. Some settings can take the adapter outside your country's radio rules, which is your responsibility |
 | `dhcp.*` | `auto`, `.100`–`.199`, 12 h | When the app serves DHCP (`auto` / `always` / `off`), pool, lease, fallback DNS |
 | `nat.*` | `auto`, `VRAirBridgeNat` | NAT mode (`auto` / `off`) and WinNAT name |
 | `ui.language` | `auto` | `en`, `zh-CN`, `ja`, `ko`; `auto` follows Windows |
@@ -106,10 +111,11 @@ It is a window app: to see output and exit codes, run `start /wait VRAirBridgeHo
 - **Hotspot on the wrong adapter**: the app detects it by MAC address and moves it to the DWA-F18 without touching the adapter that keeps the PC online.
 - **Not full speed (2.4 GHz or 20 MHz)**: set **Band** to 5 GHz, run **One-click optimize**, replug the dongle and start again.
 - **Driver gone after uninstalling Meta software**: click **Install driver**.
-- **Picking a channel**: set *Hotspot mode* to *Direct mode* and choose one of 36–48 or 149–161. Windows' Mobile hotspot picks its own. *Pin to network* was removed in 1.0.5 because it made the adapter reset itself.
+- **Picking a channel**: choose one of 36–48 or 149–161 under *Direct-mode channel*. Windows' Mobile hotspot picks its own. *Pin to network* was removed in 1.0.5 because it made the adapter reset itself.
 - **"Windows' connection sharing is stuck"**: a fault inside Windows that only a restart of the PC clears. The app switches to direct mode by itself and the hotspot works as usual (security is WPA2, and the hotspot ends when the app exits).
 - **"The D-Link keeps restarting"**: unplug the adapter, wait 5 seconds and plug it back in. Restarting the PC does not help. With USB 3 mode on, that socket cannot hold USB 3: use another USB 3 socket and switch the mode on again.
 - **VPN drops while the hotspot is on**: the hotspot shares the internet through Windows ICS, so full-tunnel VPNs such as WireGuard (Windscribe and others) may lose their connection. The app warns before starting; disconnect the VPN or stop the hotspot. Accelerators that only route game traffic, such as UU, are not affected.
+- **Headset does not rejoin by itself**: with *LAN only*, Android finds no internet on the hotspot and stops joining it automatically. Select the hotspot in the headset's Wi-Fi list again.
 
 ## Privacy
 

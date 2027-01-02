@@ -89,6 +89,28 @@ public static class UsbModeControl
     public static string? Set(string? adapterGuid, string mode) =>
         IsMode(mode) ? WriteValue(adapterGuid, ValueName, ValueOf(mode)) : "unknown mode: " + mode;
 
+    /// <summary>The network adapters (GUIDs as the driver keys have them) whose driver key holds a value of this name.</summary>
+    public static IReadOnlyList<string> AdaptersWithValue(string name)
+    {
+        var found = new List<string>();
+        try
+        {
+            using var cls = Registry.LocalMachine.OpenSubKey(ClassKey);
+            if (cls == null) return found;
+            foreach (var sub in cls.GetSubKeyNames())
+            {
+                try
+                {
+                    using var k = cls.OpenSubKey(sub);
+                    if (k?.GetValue(name) != null && k.GetValue("NetCfgInstanceId") is string id) found.Add(id);
+                }
+                catch { }   // "Properties" and the like are not readable
+            }
+        }
+        catch { }
+        return found;
+    }
+
     /// <summary>One value of the adapter's driver key as text; null when it is not there.</summary>
     public static string? ReadValue(string? adapterGuid, string name)
     {
@@ -101,6 +123,21 @@ public static class UsbModeControl
             return k?.GetValue(name)?.ToString();
         }
         catch { return null; }
+    }
+
+    /// <summary>The value is a text value of the adapter's driver key, or not there at all (false also when the key cannot be read).</summary>
+    public static bool IsTextOrAbsent(string? adapterGuid, string name)
+    {
+        if (string.IsNullOrEmpty(adapterGuid)) return false;
+        try
+        {
+            using var cls = Registry.LocalMachine.OpenSubKey(ClassKey);
+            if (cls == null || FindKeyName(cls, adapterGuid) is not string key) return false;
+            using var k = cls.OpenSubKey(key);
+            if (k == null) return false;
+            return k.GetValue(name) == null || k.GetValueKind(name) == RegistryValueKind.String;
+        }
+        catch { return false; }
     }
 
     /// <summary>Writes (null = removes) one text value of the adapter's driver key. Returns null on success, otherwise why not.</summary>

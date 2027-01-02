@@ -23,15 +23,24 @@ public static class EnginePolicy
     public static bool AlwaysDirect(string? setting) => Normalize(setting) == Direct;
 
     /// <summary>
-    /// auto = Windows' hotspot, and the direct access point when Windows' connection sharing is stuck (it would switch
-    /// every hotspot off a second after it starts until the PC is restarted).
+    /// auto = the direct access point wherever it suits (<see cref="DirectSuits"/>). Otherwise Windows' hotspot, and
+    /// the direct access point after all when Windows' connection sharing is stuck (it would switch every hotspot off a
+    /// second after it starts until the PC is restarted).
     /// </summary>
-    public static HotspotEngine Choose(string? setting, bool sharingStuck) => Normalize(setting) switch
+    public static HotspotEngine Choose(string? setting, bool sharingStuck, bool directSuits) => Normalize(setting) switch
     {
         Direct => HotspotEngine.Direct,
         Windows => HotspotEngine.Windows,
-        _ => sharingStuck ? HotspotEngine.Direct : HotspotEngine.Windows,
+        _ => directSuits || sharingStuck ? HotspotEngine.Direct : HotspotEngine.Windows,
     };
+
+    /// <summary>
+    /// What "auto" asks of the direct access point: this Windows has it, it has the encryption that is set (WPA2 only),
+    /// the hotspot is not meant to stay on after the app (it lives inside the app), and it has not just failed to start
+    /// several times in a row.
+    /// </summary>
+    public static bool DirectSuits(bool available, string? auth, bool keepOnClose, bool gaveUp) =>
+        available && DirectApFormat.AuthSupported(auth) && !keepOnClose && !gaveUp;
 }
 
 /// <summary>What the direct access point runs with. Channel 0 = the driver picks one in the band.</summary>
@@ -49,6 +58,36 @@ public static class DirectApFormat
 
     /// <summary>Channels offered for a fixed choice: 5 GHz without radar detection (indoor and upper band).</summary>
     public static readonly int[] Channels5 = { 36, 40, 44, 48, 149, 153, 157, 161 };
+
+    /// <summary>
+    /// The radar (DFS) channels offered with the "radar channels" option: the two 80 MHz blocks of the driver's region
+    /// without radar marks (<see cref="DriverControl.RadarRegion"/>). The adapter does not detect radar. 52 - 64 are
+    /// not to be had: no region of the driver has them unmarked.
+    /// </summary>
+    public static readonly int[] Channels5Radar = { 100, 104, 108, 112, 116, 120, 124, 128 };
+
+    public static bool IsRadarOffered(int channel) => Array.IndexOf(Channels5Radar, channel) >= 0;
+
+    /// <summary>The channels offered for a fixed choice, in order.</summary>
+    public static IReadOnlyList<int> ChannelsOffered(bool radar) => radar ? Channels5.Concat(Channels5Radar).OrderBy(c => c).ToArray() : Channels5;
+
+    /// <summary>Channel setting "the app picks the emptiest channel at every start" (0 = the driver's choice).</summary>
+    public const int ChannelEmptiest = -1;
+
+    /// <summary>A value for the channel setting: "emptiest", a 5 GHz channel, or 0 = the driver's choice.</summary>
+    public static int ChannelSetting(int channel) => channel == ChannelEmptiest ? ChannelEmptiest : ChannelFor(Band5, channel);
+
+    /// <summary>
+    /// The channel to start on for a channel setting. <paramref name="picked"/> is the app's choice for "emptiest"
+    /// (0 = none). A radar channel only as a fixed choice, when <paramref name="radar"/> allows it and it is one of the
+    /// offered ones: anywhere else the driver refuses a hotspot (0 = the driver's choice instead).
+    /// </summary>
+    public static int ChannelToUse(int setting, int picked, bool radar = false)
+    {
+        int c = setting == ChannelEmptiest ? picked : setting;
+        if (!ChannelInfo.IsDfs(c)) return c;
+        return radar && setting != ChannelEmptiest && IsRadarOffered(c) ? c : 0;
+    }
 
     /// <summary>The app's band setting (5GHz | 2.4GHz | Auto). Auto is 5 GHz here: the D-Link is a 5 GHz VR adapter.</summary>
     public static int BandId(string? bandSetting) =>

@@ -44,6 +44,10 @@ public sealed class AgentCommands
         "wait <running|stopped|settled> [seconds]",
         "pin <ssid>|off              the experimental channel pin setting",
         "usb3 [on|off]               the USB 3 mode setting (a running hotspot is stopped first and started again afterwards)",
+        "internet [on|off]           devices on the hotspot may reach the internet (like the switch in the window)",
+        "tweaks [name on|off ...]    driver tweaks: beamforming risk noPowerLimit noAdaptivity dfs; tweaks extra <name> <number|->",
+        "radar                       radar channels: who answers on the driver's control device, and the region note (read-only)",
+        "latency [ip] [count]        latency test (echo requests) to a device on the hotspot",
         "engine [auto|windows|direct] [channel]   what starts the hotspot; channel = the direct access point's (0 = the driver's choice)",
         "repair                      'Repair network' (the Hyper-V Default Switch is left alone)",
         "probe                       adapters, Wi-Fi Direct, services, ICS, VPN",
@@ -79,6 +83,7 @@ public sealed class AgentCommands
         "usbctl [restart|cycle]      the USB controller the D-Link hangs on (refused when anything else is connected to it)",
         "flap [hold [usb3]]          restarts of the D-Link counted lately; hold = treat it as restarting by itself now (usb3 = as a USB 3 loop)",
         "direct demo <on|off>        the direct access point uses a fixed test name and passphrase instead of the settings (not saved)",
+        "direct fail <on|off>        every start of the direct access point fails (to see \"auto\" fall back to Windows' hotspot)",
         "trace <start|stop>          Windows' own event tracing for hotspot / connection sharing, into debug-trace.etl in the log folder",
         "reload [exe]                restart the agent from a new build",
     };
@@ -139,6 +144,14 @@ public sealed class AgentCommands
                 }
                 return AgentJson.Ok(new { usb3 = _wd.Settings.Usb3, link = _wd.Status.Usb?.Text });
             }
+            case "internet":
+            {
+                var a = Arg(1).ToLowerInvariant();
+                if (a.Length == 0) return AgentJson.Ok(new { allow = _wd.Settings.Internet.Allow });
+                if (a is not ("on" or "off")) return AgentJson.Error("internet [on|off]");
+                var (ok, msg) = await _wd.SetInternetAllowedAsync(a == "on");
+                return AgentJson.Ok(new { ok, message = msg, allow = _wd.Settings.Internet.Allow });
+            }
             case "engine":
             {
                 if (parts.Length >= 2)
@@ -148,7 +161,7 @@ public sealed class AgentCommands
                     int? ch = null;
                     if (parts.Length >= 3)
                     {
-                        if (!int.TryParse(Arg(2), out var c) || c < 0) return AgentJson.Error("channel: a number, 0 = the driver's choice");
+                        if (!int.TryParse(Arg(2), out var c) || c < -1) return AgentJson.Error("channel: a number, 0 = the driver's choice, -1 = the emptiest");
                         ch = c;
                     }
                     var err = await _wd.SetEngineAsync(e, ch);
@@ -156,6 +169,86 @@ public sealed class AgentCommands
                 }
                 var es = _wd.Status;
                 return AgentJson.Ok(new { engine = _wd.Settings.Engine, channel = _wd.Settings.Channel.Direct, direct = es.Direct, fallback = es.DirectFallback, available = DirectAp.Available });
+            }
+            case "radar":
+            {
+                // the driver's control device (DriverControl): asks the driver who it is. Nothing is changed.
+                var d = DongleInfo.Find();
+                if (d == null) return AgentJson.Error("no D-Link");
+                var (info, error) = DriverControl.Query(d.Guid);
+                return AgentJson.Ok(new
+                {
+                    adapter = d.Guid,
+                    driver = d.DriverVersion,
+                    supported = DriverControl.Supported(d.DriverVersion),
+                    answer = info?.Adapter.ToString("B"),
+                    build = info == null ? null : "0x" + info.Build.ToString("X"),
+                    error,
+                    radarRegionFor = _wd.Settings.Revert.RadarRegionFor,
+                    radarRegionAtUtc = _wd.Settings.Revert.RadarRegionAtUtc,
+                });
+            }
+            case "tweaks":
+            {
+                // tweaks                      : what is set, and what the driver key holds
+                // tweaks <name> <on|off> ...  : switch (names: beamforming risk noPowerLimit noAdaptivity dfs)
+                // tweaks extra <name> <n|->   : a driver setting by name ("-" removes it)
+                var t = _wd.Settings.Tweaks.Copy();
+                string? message = null;
+                if (parts.Length >= 2)
+                {
+                    if (Arg(1).Equals("extra", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (parts.Length < 4) return AgentJson.Error("tweaks extra <name> <number|->");
+                        if (Arg(3) == "-") t.Extra.Remove(Arg(2));
+                        else if (!DriverTweaks.ValidExtra(Arg(2), Arg(3))) return AgentJson.Error("not a setting name and a whole number");
+                        else t.Extra[Arg(2)] = Arg(3);
+                    }
+                    else
+                    {
+                        if (parts.Length % 2 == 0) return AgentJson.Error("tweaks <name> <on|off> ...");
+                        for (int i = 1; i + 1 < parts.Length; i += 2)
+                        {
+                            var v = Arg(i + 1).ToLowerInvariant();
+                            if (v is not ("on" or "off")) return AgentJson.Error("tweaks <name> <on|off> ...");
+                            bool on = v == "on";
+                            switch (Arg(i).ToLowerInvariant())
+                            {
+                                case "beamforming": t.Beamforming = on; break;
+                                case "risk": t.RiskAccepted = on; break;
+                                case "nopowerlimit": t.NoPowerLimit = on; break;
+                                case "noadaptivity": t.NoAdaptivity = on; break;
+                                case "dfs": t.Dfs = on; break;
+                                default: return AgentJson.Error("unknown tweak: " + Arg(i));
+                            }
+                        }
+                    }
+                    var (ok, msg) = await _wd.SetTweaksAsync(t);
+                    message = msg;
+                    if (!ok) return AgentJson.Error(msg);
+                }
+                var now = _wd.Settings.Tweaks;
+                var guid = DongleInfo.Find()?.Guid;
+                var originals = DriverTweaks.ReadOriginals(guid);
+                return AgentJson.Ok(new
+                {
+                    message,
+                    set = DriverTweaks.Describe(now),
+                    riskAccepted = now.RiskAccepted,
+                    driver = DriverTweaks.Wanted(now).Keys.Concat(originals.Keys).Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToDictionary(n => n, n => UsbModeControl.ReadValue(guid, n) ?? "(default)"),
+                    originals,
+                });
+            }
+            case "latency":
+            {
+                // latency [ip] [count] : echo requests to a device on the hotspot (the first one online when none is named)
+                string? ip = parts.Length >= 2 && Arg(1).Contains('.') ? Arg(1) : null;
+                int count = int.TryParse(Arg(ip == null ? 1 : 2), out var n) ? Math.Clamp(n, 10, 2000) : 200;
+                var r = await _wd.TestLatencyAsync(ip, count, ct: ct);
+                if (r == null) return AgentJson.Error("no device to test");
+                var x = r.Value.Result;
+                return AgentJson.Ok(new { target = r.Value.Target, sent = x.Sent, lost = x.Lost, avg = Math.Round(x.Average, 2), jitter = Math.Round(x.Jitter, 2), p99 = Math.Round(x.P99, 2), max = Math.Round(x.Max, 2) });
             }
             case "repair":
                 return AgentJson.Ok(await _wd.RepairNetworkAsync(_ => false));
@@ -169,6 +262,13 @@ public sealed class AgentCommands
 
         switch (cmd)
         {
+            case "direct" when Arg(1).Equals("fail", StringComparison.OrdinalIgnoreCase):
+            {
+                bool on = Arg(2).Equals("on", StringComparison.OrdinalIgnoreCase);
+                if (!on && !Arg(2).Equals("off", StringComparison.OrdinalIgnoreCase)) return AgentJson.Error("direct fail <on|off>");
+                _wd.SetDirectFails(on);
+                return AgentJson.Ok(new { fail = on });
+            }
             case "direct" when Arg(1).Equals("demo", StringComparison.OrdinalIgnoreCase):
             {
                 bool on = Arg(2).Equals("on", StringComparison.OrdinalIgnoreCase);
@@ -419,6 +519,7 @@ public sealed class AgentCommands
             dongle = DongleObject(st.Dongle),
             go = st.Go == null ? null : new { st.Go.Name, st.Go.Mac, ip = st.Go.Ip?.ToString(), st.Go.IfIndex, onDongle = st.GoOnDongle },
             beacon = st.Beacon?.Summary ?? st.BeaconNote,
+            beaconRadio = st.Beacon?.Radio?.Text,
             dhcp = new { provider = st.Dhcp.Provider.ToString(), st.Dhcp.Text },
             nat = new { provider = st.Nat.Provider.ToString(), st.Nat.Text, st.Nat.Ok },
             uplink = st.UplinkName,

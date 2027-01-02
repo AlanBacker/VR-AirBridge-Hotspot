@@ -60,6 +60,9 @@ public sealed class HotspotController
     public bool DirectActive => Direct.IsRunning;
     /// <summary>Test builds only: a name and passphrase used for the direct access point instead of the settings (never saved).</summary>
     public (string Ssid, string Passphrase)? DirectOverride { get; set; }
+
+    /// <summary>Test builds only: every start of the direct access point fails (to see what "auto" does then).</summary>
+    public bool DirectFailsForTest { get; set; }
     private DateTime? _directDownSince;
 
     /// <summary>实验功能“钉住信道”（可为 null = 不支持）。由看门狗设置。</summary>
@@ -278,10 +281,25 @@ public sealed class HotspotController
         return there && ok;
     }
 
-    private DirectApConfig DirectConfig(AppSettings s)
+    /// <summary>
+    /// The channel chosen for the setting "emptiest". It is chosen when the access point starts and kept while it runs:
+    /// a later scan must not make the configuration look changed.
+    /// </summary>
+    private int? _pickedChannel;
+
+    /// <summary>
+    /// Asked right before a hotspot starts: the direct access point (true) with the channel it will ask for (0 = the
+    /// driver's choice), or Windows' own hotspot (false). A text = not now, and why (the start fails as "not ready").
+    /// </summary>
+    public Func<bool, int, string?>? BeforeStart { get; set; }
+
+    private DirectApConfig DirectConfig(AppSettings s, bool pick = false)
     {
         var o = DirectOverride;
-        return DirectApFormat.FromSettings(o?.Ssid ?? s.Ssid, o?.Passphrase ?? s.Password, s.Band, s.Channel.Direct);
+        if (s.Channel.Direct != DirectApFormat.ChannelEmptiest) _pickedChannel = null;
+        else if (pick || _pickedChannel == null) _pickedChannel = ChannelPicker.Pick(ChannelInfo.Last, DateTime.Now, o?.Ssid ?? s.Ssid);
+        int channel = DirectApFormat.ChannelToUse(s.Channel.Direct, _pickedChannel ?? 0, DriverTweaks.DfsAllowed(s.Tweaks));
+        return DirectApFormat.FromSettings(o?.Ssid ?? s.Ssid, o?.Passphrase ?? s.Password, s.Band, channel);
     }
 
     /// <summary>
@@ -465,6 +483,7 @@ public sealed class HotspotController
             Logger.Info(Loc.T("direct.switchingToWindows"));
             await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
         }
+        if (!IsOnQuiet() && BeforeStart?.Invoke(false, 0) is string notNow) throw new HotspotException(notNow) { NotReady = true };
         if (!IsOnQuiet()) ResetUplink();   // 要新开热点：按当前网络重新挑上行
         bool pinned = false;
         if (Pin != null && !IsOnQuiet())
@@ -499,8 +518,11 @@ public sealed class HotspotController
     private async Task StartDirectAsync(AppSettings s, CancellationToken ct)
     {
         if (!DirectAp.Available) throw new HotspotException(Loc.T("direct.unavailable"));
-        var cfg = DirectConfig(s);
-        if (DirectAlive())
+        bool alive = DirectAlive();
+        var cfg = DirectConfig(s, pick: !alive);
+        if (s.Channel.Direct == DirectApFormat.ChannelEmptiest && !alive)
+            Logger.Info(Loc.T(cfg.Channel > 0 ? "direct.pickedChannel" : "direct.pickedNone", cfg.Channel));
+        if (alive)
         {
             if (cfg == _directWanted) { Logger.Info(Loc.T("hotspot.hotspotAlreadyRunning")); return; }
             await Task.Run(Direct.Stop, ct).WaitAsync(DirectTimeout, ct);
@@ -519,6 +541,9 @@ public sealed class HotspotController
         if (Pin?.Active == true) Pin.Release(Loc.T("direct.pinNotUsed"));
         ResetUplink();
         Logger.Info(Loc.T("direct.starting", cfg.Ssid, DirectApFormat.BandText(cfg.Band), cfg.Channel > 0 ? cfg.Channel.ToString() : Loc.T("direct.channelAuto")));
+        if (DirectFailsForTest) throw new HotspotException(Loc.T("direct.failedStart") + "test");
+        if (BeforeStart?.Invoke(true, cfg.Channel) is string notNow) throw new HotspotException(notNow) { NotReady = true };
+        if (ChannelInfo.IsDfs(cfg.Channel)) Logger.Warn(Loc.T("direct.dfsChannel", cfg.Channel));
         if (!DirectApFormat.AuthSupported(s.Auth)) Logger.Warn(Loc.T("direct.wpa2Only"));
         try
         {

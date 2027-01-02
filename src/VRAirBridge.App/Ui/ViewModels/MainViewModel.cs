@@ -102,7 +102,8 @@ public sealed partial class MainViewModel : ObservableObject
         SecOptions = new SectionVm("options", new[] { "ui.sec.options", "ui.opt.autostart", "ui.opt.startOnLaunch", "ui.opt.tray", "ui.opt.keep", "ui.opt.appearance", "ui.opt.theme", "ui.opt.themeDark", "ui.opt.themeLight", "ui.opt.language" });
         SecMaint = new SectionVm("maint", new[] { "ui.sec.maint", "ui.maint.optimize", "ui.maint.repair", "ui.maint.beacon", "ui.maint.logs", "ui.maint.diag", "ui.maint.revert", "meta.section" });
         SecAbout = new SectionVm("about", new[] { "ui.sec.about", "ui.about.version", "ui.about.license", "ui.about.repo", "ui.about.dataDir", "ui.about.updates", "ui.update.autoCheck", "ui.update.checkNow" });
-        Sections = new ObservableCollection<SectionVm> { SecHotspot, SecNetwork, SecDriver, SecOptions, SecMaint, SecAbout };
+        SecPerf = NewPerfSection();
+        Sections = new ObservableCollection<SectionVm> { SecHotspot, SecNetwork, SecDriver, SecOptions, SecPerf, SecMaint, SecAbout };
 
         // ------------------------------------------------------------------ commands
         PrimaryCommand = new RelayCommand(() => { if (PrimaryIsStop) _ = StopAsync(); else _ = StartAsync(); });
@@ -372,6 +373,7 @@ public sealed partial class MainViewModel : ObservableObject
             SelectedLanguage = Languages.FirstOrDefault(l => l.Code == lang) ?? Languages[0];
             SelectedTheme = Themes.FirstOrDefault(t => t.Value == ThemeManager.Normalize(_s.Ui.Theme)) ?? Themes[0];
         });
+        LoadPerf();
     }
 
     /// <summary>The hotspot fields of the settings (name, password, band, ...) as they are saved: drops what was typed but not applied.</summary>
@@ -479,17 +481,21 @@ public sealed partial class MainViewModel : ObservableObject
     public Choice? SelectedDirectChannel { get => _directChannel; set => Set(ref _directChannel, value); }
 
     /// <summary>The channel can only be chosen for the direct access point on 5 GHz (Windows' hotspot picks its own; so does the adapter on 2.4 GHz).</summary>
-    public bool ShowDirectChannel => _engine?.Value == EnginePolicy.Direct && DirectApFormat.BandId(_band?.Value) == DirectApFormat.Band5;
+    public bool ShowDirectChannel => _engine?.Value != EnginePolicy.Windows && DirectApFormat.BandId(_band?.Value) == DirectApFormat.Band5;
     /// <summary>The engine choice is offered: only where this Windows has the direct entry points (without them the app uses Windows' hotspot whatever is set).</summary>
     public bool ShowEngine => DirectAp.Available;
 
     private void FillDirectChannels(int selected)
     {
-        var want = new[] { 0 }.Concat(DirectApFormat.Channels5).Select(c => c.ToString()).ToList();
+        // "Auto" (the driver's choice), "Least busy" (the app's choice from a scan), then the channels; radar channels only with their option
+        var want = new[] { 0, DirectApFormat.ChannelEmptiest }.Concat(DirectApFormat.ChannelsOffered(DriverTweaks.DfsAllowed(_s.Tweaks))).Select(c => c.ToString()).ToList();
         if (!DirectChannels.Select(c => c.Value).SequenceEqual(want))
         {
             DirectChannels.Clear();
-            foreach (var v in want) DirectChannels.Add(v == "0" ? new Choice(v, () => EngineStrings.ChannelAuto) : new Choice(v, () => v));
+            foreach (var v in want)
+                DirectChannels.Add(v == "0" ? new Choice(v, () => EngineStrings.ChannelAuto)
+                    : v == DirectApFormat.ChannelEmptiest.ToString() ? new Choice(v, () => EngineStrings.ChannelEmptiest)
+                    : new Choice(v, () => v));
         }
         SelectedDirectChannel = DirectChannels.FirstOrDefault(c => c.Value == selected.ToString()) ?? DirectChannels[0];
     }

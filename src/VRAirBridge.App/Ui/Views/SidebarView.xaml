@@ -218,6 +218,74 @@
                     </StackPanel>
                 </c:SectionCard>
 
+                <!-- performance: driver tweaks and the latency test -->
+                <c:SectionCard Header="{l:T ui.sec.perf}" Icon="{StaticResource I.activity}"
+                               IsExpanded="{Binding SecPerf.IsExpanded}"
+                               Visibility="{Binding SecPerf.IsVisible, Converter={StaticResource BoolVis}}">
+                    <StackPanel>
+                        <CheckBox Style="{StaticResource Switch}" Margin="0" IsChecked="{Binding PerfBeamforming}" ToolTip="{l:T ui.perf.beamformingTip}"
+                                  AutomationProperties.Name="{l:T ui.perf.beamforming}">
+                            <DockPanel HorizontalAlignment="Left">
+                                <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.perf.beamformingTip}" />
+                                <TextBlock Text="{l:T ui.perf.beamforming}" TextWrapping="Wrap" />
+                            </DockPanel>
+                        </CheckBox>
+
+                        <Border Style="{StaticResource Divider}" />
+                        <CheckBox Style="{StaticResource Switch}" Margin="0" IsChecked="{Binding PerfRisk}" ToolTip="{l:T ui.perf.riskTip}"
+                                  AutomationProperties.Name="{l:T ui.perf.risk}">
+                            <DockPanel HorizontalAlignment="Left">
+                                <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.perf.riskTip}" />
+                                <TextBlock Text="{l:T ui.perf.risk}" TextWrapping="Wrap" />
+                            </DockPanel>
+                        </CheckBox>
+                        <StackPanel Margin="0,10,0,0" Visibility="{Binding PerfRisk, Converter={StaticResource BoolVis}}">
+                            <Border Margin="0,0,0,10" Style="{StaticResource Callout}" Background="{DynamicResource B.WarnBg}"
+                                    BorderBrush="{DynamicResource B.WarnBorder}">
+                                <TextBlock Text="{l:T ui.perf.riskTip}" TextWrapping="Wrap" />
+                            </Border>
+                            <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding PerfNoPowerLimit}" ToolTip="{l:T ui.perf.noPowerLimitTip}"
+                                      AutomationProperties.Name="{l:T ui.perf.noPowerLimit}">
+                                <DockPanel HorizontalAlignment="Left">
+                                    <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.perf.noPowerLimitTip}" />
+                                    <TextBlock Text="{l:T ui.perf.noPowerLimit}" TextWrapping="Wrap" />
+                                </DockPanel>
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding PerfNoAdaptivity}" ToolTip="{l:T ui.perf.noAdaptivityTip}"
+                                      AutomationProperties.Name="{l:T ui.perf.noAdaptivity}">
+                                <DockPanel HorizontalAlignment="Left">
+                                    <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.perf.noAdaptivityTip}" />
+                                    <TextBlock Text="{l:T ui.perf.noAdaptivity}" TextWrapping="Wrap" />
+                                </DockPanel>
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource Switch}" Margin="0" IsChecked="{Binding PerfDfs}" ToolTip="{l:T ui.perf.dfsTip}"
+                                      AutomationProperties.Name="{l:T ui.perf.dfs}">
+                                <DockPanel HorizontalAlignment="Left">
+                                    <c:IconView DockPanel.Dock="Right" Style="{StaticResource HelpIcon}" VerticalAlignment="Center" ToolTip="{l:T ui.perf.dfsTip}" />
+                                    <TextBlock Text="{l:T ui.perf.dfs}" TextWrapping="Wrap" />
+                                </DockPanel>
+                            </CheckBox>
+                        </StackPanel>
+
+                        <TextBlock Margin="0,10,0,0" Text="{l:T ui.perf.applyHint}" Style="{StaticResource T.Dim}" FontSize="11" />
+                        <Button Margin="0,8,0,0" HorizontalAlignment="Stretch" Style="{StaticResource Btn.Accent}"
+                                Content="{l:T ui.perf.apply}" c:Btn.Icon="{StaticResource I.save}" c:Btn.IconSize="14"
+                                ContentTemplate="{StaticResource WrapText}"
+                                IsEnabled="{Binding CanApplyPerf}" Command="{Binding PerfApplyCommand}" />
+
+                        <Border Style="{StaticResource Divider}" />
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Content="{l:T ui.perf.latencyRun}" c:Btn.Icon="{StaticResource I.activity}"
+                                    ToolTip="{l:T ui.perf.latencyTip}" IsEnabled="{Binding CanLatency}" Command="{Binding LatencyCommand}" />
+                            <TextBlock Text="{l:T ui.perf.latency}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Margin="0,6,0,0" Text="{Binding LatencyText}" TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{Binding LatencyTone, Converter={StaticResource ToneBrush}}"
+                                   Visibility="{Binding LatencyText, Converter={StaticResource EmptyVis}}" />
+                    </StackPanel>
+                </c:SectionCard>
+
                 <!-- maintenance -->
                 <c:SectionCard Header="{l:T ui.sec.maint}" Icon="{StaticResource I.wrench}"
                                IsExpanded="{Binding SecMaint.IsExpanded}"

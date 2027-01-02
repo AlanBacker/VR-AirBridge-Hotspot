@@ -28,7 +28,7 @@ internal static class MockData
     private const string DemoPassword = "demo-pass-2468";
     private const string UplinkSsid = "HomeWiFi-5G";
 
-    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "direct", "channel", "error", "update", "qr", "usbport", "vpn" };
+    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "direct", "channel", "error", "update", "qr", "usbport", "vpn", "perf", "perfrisk", "perfconfirm" };
 
     /// <summary>Scenes of the simple view, rendered at its own (small) window size.</summary>
     internal static readonly string[] SimpleSceneNames =
@@ -37,13 +37,22 @@ internal static class MockData
         "simple-weak", "simple-update", "simple-settings", "simple-qr",
     };
 
-    internal static MockScene Build(string name) => name switch
+    internal static MockScene Build(string name)
+    {
+        ChannelInfo.DfsUsable = name == "perfrisk";   // that scene has the radar channels switched on: the channel panel lists them as usable
+        return Scene(name);
+    }
+
+    private static MockScene Scene(string name) => name switch
     {
         "start" => Start(),
         "stopped" => Stopped(),
         "running" => Running(lanOnly: false),
         "lanonly" => Running(lanOnly: true),
         "direct" => Direct(),
+        "perf" => Perf(risk: false),
+        "perfrisk" => Perf(risk: true),
+        "perfconfirm" => PerfConfirm(),
         "channel" => ChannelPanel(),
         "error" => Error(),
         "update" => Update(),
@@ -189,6 +198,41 @@ internal static class MockData
         var st = RunningStatus(s, Clients().Take(1).ToList(), goChannel: 149, pin: null, lanOnly: true, direct: true);
         return new MockScene("direct", s, st, true, Log(running: true));
     }
+
+    /// <summary>
+    /// The performance card alone: the tweak switched on and a latency result. With <paramref name="risk"/> the
+    /// experimental options are open as well, and the hotspot is on a radar channel.
+    /// </summary>
+    private static MockScene Perf(bool risk)
+    {
+        var s = Settings(setupDone: true);
+        s.Internet.Allow = false;
+        s.Engine = EnginePolicy.Direct;
+        s.Channel.Direct = risk ? 100 : DirectApFormat.ChannelEmptiest;
+        s.Tweaks.Beamforming = true;
+        if (risk)
+        {
+            s.Tweaks.RiskAccepted = true;
+            s.Tweaks.Dfs = true;
+        }
+        var st = RunningStatus(s, Clients().Take(1).ToList(), goChannel: risk ? 100 : 44, pin: null, lanOnly: true, direct: true);
+        return new MockScene(risk ? "perfrisk" : "perf", s, st, true, Log(running: true), vm =>
+        {
+            foreach (var sec in vm.Sections) sec.IsExpanded = sec == vm.SecPerf;
+            vm.SetMockLatency(3.2, 0.9, 9.8);
+        });
+    }
+
+    /// <summary>Switching "Experimental options" on: the question that comes first.</summary>
+    private static MockScene PerfConfirm() => Perf(risk: false) with
+    {
+        Name = "perfconfirm",
+        Setup = vm =>
+        {
+            foreach (var sec in vm.Sections) sec.IsExpanded = sec == vm.SecPerf;
+            vm.ShowMockRiskConfirm();
+        },
+    };
 
     /// <summary>The channel card in front: the other cards are folded.</summary>
     private static MockScene ChannelPanel()

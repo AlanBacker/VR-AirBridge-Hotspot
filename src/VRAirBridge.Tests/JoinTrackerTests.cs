@@ -227,6 +227,33 @@ public class JoinTrackerTests
     }
 
     [Fact]
+    public void RejoinRightAfterAHotspotRestart_IsNotADrop()
+    {
+        // 1.0.5 on the hardware: the headset was back 5 s after the hotspot restarted, one second before the client list
+        // showed it, and the app warned "dropped 0 s after the password check".
+        var t = NewTracker();
+        Associate(t, 0, "c1");
+        Authenticate(t, 0.2, "c1");
+        var listed = Ours().AddPresent(PhoneText).AddLease(PhoneText, "192.168.137.129", null, T0.AddSeconds(1), true);
+        Assert.True(Assert.Single(t.Tick(T0.AddSeconds(1), listed)).IsSuccess);
+        for (int sec = 5; sec <= 60; sec += 5) Assert.Empty(t.Tick(T0.AddSeconds(sec), listed));
+        t.HotspotStopped(T0.AddSeconds(61));
+        Assert.Empty(t.Tick(T0.AddSeconds(64), Ours()));
+
+        // the adapter restarted; the headset joins the new hotspot at once
+        Associate(t, 91, "c2");
+        Authenticate(t, 91.2, "c2");
+        var notYetListed = Ours();
+        notYetListed.Present = new HashSet<string>(StringComparer.Ordinal);
+        Assert.Empty(t.Tick(T0.AddSeconds(92.5), notYetListed));
+        Assert.Empty(t.Tick(T0.AddSeconds(95), notYetListed));
+        var again = Ours().AddPresent(PhoneText).AddLease(PhoneText, "192.168.137.129", null, T0.AddSeconds(96), true);
+        var f = Assert.Single(t.Tick(T0.AddSeconds(97), again));
+        Assert.True(f.IsSuccess);
+        Assert.Equal(JoinStage.GotIp, t.Get(Phone)!.Stage);
+    }
+
+    [Fact]
     public void ClientListOnly_WithoutEvents()
     {
         var t = new JoinTracker { EventsAvailable = false };

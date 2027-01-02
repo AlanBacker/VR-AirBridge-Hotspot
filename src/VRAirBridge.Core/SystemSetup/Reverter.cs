@@ -33,6 +33,21 @@ public static class Reverter
             if (err == null) s.Revert.UsbModeLockedFor = "";
         }
 
+        // the driver tweaks: in every driver key the app changed, every value back to what it was, and the adapter
+        // restarted so that it runs with them
+        foreach (var guid in DriverTweaks.MarkedAdapters())
+        {
+            var r = DriverTweaks.Apply(guid, new Dictionary<string, string>());
+            report.Add(r.Failed.Count == 0 ? Loc.T("tweak.reverted") : Loc.T("tweak.revertFailed", string.Join("; ", r.Failed)));
+            if (r.Changed && DongleInfo.Find() is { IsDisabled: false } d && string.Equals(d.Guid.Trim('{', '}'), guid.Trim('{', '}'), StringComparison.OrdinalIgnoreCase))
+            {
+                await AdapterControl.SetEnabledAsync(d.Ref, false);
+                await Task.Delay(1500);
+                await AdapterControl.SetEnabledAsync(d.Ref, true);
+            }
+        }
+        s.Tweaks = new TweakSettings();
+
         foreach (var name in s.Revert.DisabledAdapters.ToList())
         {
             report.Add(IcsRepair.SetAdapterEnabled(name, true) ? Loc.T("revert.reEnabled", name) : Loc.T("revert.failedReEnableYouCan", name));

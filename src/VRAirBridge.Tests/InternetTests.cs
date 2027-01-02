@@ -109,6 +109,13 @@ public class InternetTests
             error = "";
             return true;
         }
+        public bool FailByName;
+        public bool SetForwardingByName(string name, bool enabled, out string error)
+        {
+            Calls.Add($"fwdname {name} {(enabled ? "on" : "off")}");
+            error = FailByName ? "no such adapter" : "";
+            return !FailByName;
+        }
         public readonly Dictionary<string, (int IfIndex, string Description)> Adapters = new(StringComparer.OrdinalIgnoreCase);
         public bool TryFindAdapter(string name, out int ifIndex, out string description)
         {
@@ -210,6 +217,90 @@ public class InternetTests
         Assert.True(s.Revert.NatCreatedByUs);
         Assert.Equal(new[] { Go.Name, Up.Name }, s.Revert.ForwardingEnabledOn);
         Assert.True(saves() > 0);
+    }
+
+    // ---------------------------------------------------------------- hotspot off: nothing is left behind
+
+    private static (NatManager nat, AppSettings s, FakeNetOps ops) Held()
+    {
+        var (nat, s, ops, _) = New(allow: true);
+        ops.Nats.Add(new NatInfo("VRAirBridgeNat", "192.168.137.0/24", true));
+        ops.Forwarding[GoIf] = true;
+        ops.Forwarding[UpIf] = true;
+        ops.Adapters[Go.Name] = (GoIf, "Microsoft Wi-Fi Direct Virtual Adapter #2");
+        ops.Adapters[Up.Name] = (UpIf, "Intel(R) Ethernet");
+        s.Revert.NatCreatedByUs = true;
+        s.Revert.ForwardingEnabledOn.AddRange(new[] { Go.Name, Up.Name });
+        return (nat, s, ops);
+    }
+
+    [Fact]
+    public void Release_RemovesOurNat_AndTurnsOffTheForwardingWeSwitchedOn()
+    {
+        var (nat, s, ops) = Held();
+        Assert.True(nat.HoldsChanges);
+        Assert.True(nat.Release());
+        Assert.Empty(ops.Nats);
+        Assert.False(ops.Forwarding[GoIf]);
+        Assert.False(ops.Forwarding[UpIf]);
+        Assert.False(s.Revert.NatCreatedByUs);
+        Assert.Empty(s.Revert.ForwardingEnabledOn);
+        Assert.False(nat.HoldsChanges);
+    }
+
+    [Fact]
+    public void Release_LeavesWhatIsNotOursAlone()
+    {
+        var (nat, s, ops, _) = New(allow: true);
+        ops.Nats.Add(new NatInfo("DockerNat", "172.20.0.0/16", true));
+        ops.Nats.Add(new NatInfo("VRAirBridgeNat", "192.168.137.0/24", true));   // same name, but not recorded as made by this app
+        ops.Forwarding[UpIf] = true;                                              // switched on by someone else
+        ops.Adapters[Up.Name] = (UpIf, "Intel(R) Ethernet");
+        Assert.False(nat.HoldsChanges);
+        Assert.True(nat.Release());
+        Assert.Empty(ops.Calls);
+        Assert.Equal(2, ops.Nats.Count);
+        Assert.True(ops.Forwarding[UpIf]);
+    }
+
+    [Fact]
+    public void Release_AdapterNotListed_IsSwitchedOffByName()
+    {
+        var (nat, s, ops) = Held();
+        ops.Adapters.Remove(Go.Name);   // the hotspot's adapter is gone from the list once the hotspot is off
+        Assert.True(nat.Release());
+        Assert.Contains($"fwdname {Go.Name} off", ops.Calls);
+        Assert.False(ops.Forwarding[UpIf]);
+        Assert.Empty(s.Revert.ForwardingEnabledOn);
+    }
+
+    [Fact]
+    public void Release_WhatFails_StaysOnRecordForRevert()
+    {
+        var (nat, s, ops) = Held();
+        ops.FailRemove = true;
+        ops.Adapters.Remove(Go.Name);
+        ops.FailByName = true;
+        Assert.False(nat.Release());
+        Assert.True(s.Revert.NatCreatedByUs);
+        Assert.Equal(new[] { Go.Name }, s.Revert.ForwardingEnabledOn);   // the uplink's was switched off
+        Assert.False(ops.Forwarding[UpIf]);
+        Assert.True(nat.HoldsChanges);
+    }
+
+    [Fact]
+    public void Release_ThenTheNextStart_SetsItUpAgainAtOnce()
+    {
+        var (nat, s, ops) = Held();
+        Assert.True(nat.Reconcile(Go, Up, icsServing: false, isAdmin: true).Ok);
+        Assert.True(nat.Release());
+        ops.Calls.Clear();
+        var st = nat.Reconcile(Go, Up, icsServing: false, isAdmin: true);
+        Assert.Equal(NatProvider.Ours, st.Provider);
+        Assert.Contains("create VRAirBridgeNat 192.168.137.0/24", ops.Calls);
+        Assert.True(ops.Forwarding[GoIf]);
+        Assert.True(ops.Forwarding[UpIf]);
+        Assert.Equal(new[] { Go.Name, Up.Name }, s.Revert.ForwardingEnabledOn);
     }
 
     [Fact]

@@ -21,6 +21,8 @@ public interface INetOps
     bool RemoveNat(string name);
     bool? GetForwarding(int ifIndex);
     bool SetForwarding(int ifIndex, bool enabled, out string error);
+    /// <summary>The same by adapter name, for an adapter that is not listed right now (the hotspot's own, once the hotspot is off).</summary>
+    bool SetForwardingByName(string name, bool enabled, out string error);
     /// <summary>按网卡名（接口别名）找 IPv4 接口索引和描述；找不到返回 false。</summary>
     bool TryFindAdapter(string name, out int ifIndex, out string description);
 }
@@ -56,6 +58,14 @@ public sealed class SystemNetOps : INetOps
             "catch { 'ERR:' + $_.Exception.Message; exit 1 }", 60000);
         error = r.Combined.Replace("ERR:", "").Trim();
         return r.Success && r.StdOut.Contains("OK");
+    }
+
+    public bool SetForwardingByName(string name, bool enabled, out string error)
+    {
+        var r = ProcessRunner.PowerShell(
+            $"try {{ Set-NetIPInterface -InterfaceAlias {ProcessRunner.Q(name)} -AddressFamily IPv4 -Forwarding {(enabled ? "Enabled" : "Disabled")} -ErrorAction Stop; 'OK' }} catch {{ 'ERR:' + $_.Exception.Message; exit 1 }}", 30000);
+        error = r.Success ? "" : r.Combined;
+        return r.Success;
     }
 
     public bool SetForwarding(int ifIndex, bool enabled, out string error)
@@ -94,6 +104,52 @@ public sealed class NatManager
     }
 
     public NatStatus Status => _status;
+
+    /// <summary>This app holds something for internet access: its own WinNAT, or IPv4 forwarding it switched on.</summary>
+    public bool HoldsChanges
+    {
+        get { var s = _settings(); return s.Revert.NatCreatedByUs || s.Revert.ForwardingEnabledOn.Count > 0; }
+    }
+
+    /// <summary>
+    /// The hotspot is off and meant to stay off: what this app set up for internet access is taken back, that is its own
+    /// WinNAT and the IPv4 forwarding it switched on (on the hotspot's adapter and on the uplink). Nothing else is touched.
+    /// The next start sets both up again. True = nothing of it is left.
+    /// </summary>
+    public bool Release()
+    {
+        var s = _settings();
+        bool left = false, changed = false;
+        if (s.Revert.NatCreatedByUs)
+        {
+            bool there = _ops.GetNats().Any(n => string.Equals(n.Name, s.Nat.Name, StringComparison.OrdinalIgnoreCase));
+            if (!there || _ops.RemoveNat(s.Nat.Name)) { s.Revert.NatCreatedByUs = false; changed = true; }
+            else left = true;
+        }
+        foreach (var name in s.Revert.ForwardingEnabledOn.ToList())
+        {
+            bool off;
+            string err = "";
+            if (_ops.TryFindAdapter(name, out var idx, out _) && idx > 0)
+                off = _ops.GetForwarding(idx) == false || _ops.SetForwarding(idx, false, out err);
+            else
+                off = _ops.SetForwardingByName(name, false, out err);   // not listed now (the hotspot's adapter after a stop)
+            if (off)
+            {
+                Logger.Info(Loc.T("nat.turnedOffIpv4Forwarding", name));
+                s.Revert.ForwardingEnabledOn.Remove(name);
+                changed = true;
+            }
+            else
+            {
+                left = true;
+                Logger.Warn(Loc.T("nat.failedTurnOffIpv4Forwarding", name, err.Length > 200 ? err[..200] : err));
+            }
+        }
+        if (changed) _saveSettings();
+        Invalidate();
+        return !left;
+    }
 
     /// <summary>设置变了（例如切换“允许访问互联网”）：清掉所有节流计时，下一次 Reconcile 立刻生效。</summary>
     public void Invalidate()
