@@ -122,10 +122,11 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>Screenshots: a latency result as a test would leave it.</summary>
-    internal void SetMockLatency(double average, double jitter, double max)
+    internal void SetMockLatency(double average, double jitter, double max, double loss = 0, bool idle = false)
     {
-        LatencyText = Loc.T("ui.perf.latencyResult", average.ToString("0.0"), jitter.ToString("0.0"), max.ToString("0.0"), "0");
-        LatencyTone = Tone.Good;
+        LatencyText = Loc.T("ui.perf.latencyResult", average.ToString("0.0"), jitter.ToString("0.0"), max.ToString("0.0"), loss.ToString("0.#"))
+                      + (idle ? "\n" + Loc.T("ui.perf.latencyIdle") : "");
+        LatencyTone = idle ? Tone.Normal : Tone.Good;
     }
 
     // ------------------------------------------------------------------ latency test
@@ -158,8 +159,11 @@ public sealed partial class MainViewModel
             else
             {
                 var x = r.Value.Result;
-                LatencyText = Loc.T("ui.perf.latencyResult", x.Average.ToString("0.0"), x.Jitter.ToString("0.0"), x.Max.ToString("0.0"), x.LossPercent.ToString("0.#"));
-                LatencyTone = x.Lost > 0 || x.Max >= 50 ? Tone.Warn : Tone.Good;
+                // an idle device answers late (its Wi-Fi sleeps): say so instead of warning
+                bool idleHigh = x.Poor && r.Value.Idle;
+                LatencyText = Loc.T("ui.perf.latencyResult", x.Average.ToString("0.0"), x.Jitter.ToString("0.0"), x.Max.ToString("0.0"), x.LossPercent.ToString("0.#"))
+                              + (idleHigh ? "\n" + Loc.T("ui.perf.latencyIdle") : "");
+                LatencyTone = idleHigh ? Tone.Normal : x.Poor ? Tone.Warn : Tone.Good;
             }
         }
         catch (OperationCanceledException) { LatencyText = ""; }

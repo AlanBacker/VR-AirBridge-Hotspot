@@ -1313,5 +1313,9 @@
  "radar.failed": "レーダーチャンネルを有効にできませんでした: {0}",
  "radar.restoring": "地域設定を元に戻すため、アダプターを再起動しています…",
  "direct.gaveUp": "直接モードを開始できなかったため、Windows モバイル ホットスポットに切り替えました。",
- "direct.gaveUpTitle": "Windows モバイル ホットスポットを使用中"
+ "direct.gaveUpTitle": "Windows モバイル ホットスポットを使用中",
+ "channelInfo.channelBlock": "チャンネル {0}（{1}）",
+ "beacon.notSeenOn": "チャンネル {0} でホットスポットが見つかりません。後でもう一度お試しください。",
+ "beacon.notSeenRadar": "チャンネル {1} でホットスポットが見つかりません。「{0}」はこのチャンネルをスキャンしない可能性があります。",
+ "ui.perf.latencyIdle": "デバイスがアイドル状態のため、値が高くなっています。ストリーミング中に測定してください。"
 }

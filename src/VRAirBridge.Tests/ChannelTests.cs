@@ -74,6 +74,47 @@ public class ChannelTests
     }
 
     [Fact]
+    public void GoText_WithoutAScanOfTheHotspot_ShowsTheChannelAlone()
+    {
+        ChannelReport R(int? ch, int? width) => new(DateTime.Now, "Wi-Fi", ch, width, Array.Empty<NeighborBss>(),
+            ChannelInfo.Occupancy(Array.Empty<NeighborBss>()), null, null, Array.Empty<PinCandidate>(), null);
+        Assert.Equal("信道 157（80 MHz，149–161）", R(157, 80).GoText);
+        Assert.Equal("信道 124（116–128）", R(124, null).GoText);
+        Assert.Equal("信道 165（不在 80MHz 块内）", R(165, null).GoText);
+        Assert.Equal("未知", R(null, null).GoText);
+    }
+
+    [Fact]
+    public void KnownGoChannel_IsKeptUntilTheHotspotStops()
+    {
+        try
+        {
+            ChannelInfo.SetKnownGoChannel(124);
+            Assert.Equal(124, ChannelInfo.KnownGoChannel);
+            ChannelInfo.SetKnownGoChannel(0);          // the driver chose: not known
+            Assert.Null(ChannelInfo.KnownGoChannel);
+            ChannelInfo.SetKnownGoChannel(100);
+            ChannelInfo.ForgetGoChannel();
+            Assert.Null(ChannelInfo.KnownGoChannel);
+        }
+        finally { ChannelInfo.SetKnownGoChannel(null); }
+    }
+
+    [Fact]
+    public void Beacon_NotSeen_NamesTheChannel_AndTheAdapterOnARadarChannel()
+    {
+        Assert.Equal("未扫描到热点，请稍后重试。", VRAirBridge.Core.Beacon.BeaconChecker.NotSeenReason("Wi-Fi 6E", null));
+        Assert.Equal("未扫描到信道 157 上的热点，请稍后重试。", VRAirBridge.Core.Beacon.BeaconChecker.NotSeenReason("Wi-Fi 6E", 157));
+        Assert.Equal("未扫描到信道 124 上的热点。“Wi-Fi 6E”可能不扫描此信道。", VRAirBridge.Core.Beacon.BeaconChecker.NotSeenReason("Wi-Fi 6E", 124));
+    }
+
+    [Fact]
+    public void Beacon_Retry_SlowsDownAfterMisses()
+    {
+        Assert.Equal(new[] { 8, 20, 60, 300, 300 }, Enumerable.Range(0, 5).Select(VRAirBridge.Core.Beacon.BeaconChecker.RetrySeconds));
+    }
+
+    [Fact]
     public void Occupancy_Empty_AllFree()
     {
         Assert.Equal("36–48：空闲 · 149–161：空闲 · 52–144：DFS，热点不会使用",

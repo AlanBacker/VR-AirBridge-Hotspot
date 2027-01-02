@@ -248,7 +248,7 @@ public sealed class AgentCommands
                 var r = await _wd.TestLatencyAsync(ip, count, ct: ct);
                 if (r == null) return AgentJson.Error("no device to test");
                 var x = r.Value.Result;
-                return AgentJson.Ok(new { target = r.Value.Target, sent = x.Sent, lost = x.Lost, avg = Math.Round(x.Average, 2), jitter = Math.Round(x.Jitter, 2), p99 = Math.Round(x.P99, 2), max = Math.Round(x.Max, 2) });
+                return AgentJson.Ok(new { target = r.Value.Target, sent = x.Sent, lost = x.Lost, avg = Math.Round(x.Average, 2), jitter = Math.Round(x.Jitter, 2), p99 = Math.Round(x.P99, 2), max = Math.Round(x.Max, 2), idle = r.Value.Idle });
             }
             case "repair":
                 return AgentJson.Ok(await _wd.RepairNetworkAsync(_ => false));

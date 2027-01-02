@@ -478,6 +478,7 @@ public sealed class HotspotController
             await StartDirectAsync(s, ct);
             return;
         }
+        ChannelInfo.SetKnownGoChannel(null);   // Windows chooses the channel of its own hotspot
         if (Direct.IsRunning)
         {
             Logger.Info(Loc.T("direct.switchingToWindows"));
@@ -547,6 +548,7 @@ public sealed class HotspotController
         if (!DirectApFormat.AuthSupported(s.Auth)) Logger.Warn(Loc.T("direct.wpa2Only"));
         try
         {
+            int asked = cfg.Channel;
             try
             {
                 await RunDirectAsync(cfg, ct);
@@ -555,10 +557,12 @@ public sealed class HotspotController
             {
                 // refused with a fixed channel (not allowed in this country, or the driver cannot use it): let the driver choose
                 Logger.Warn(Loc.T("direct.channelRefused", cfg.Channel, ex.Message));
+                asked = 0;
                 await RunDirectAsync(cfg with { Channel = 0 }, ct);
             }
             _directWanted = cfg;
             _directDownSince = null;
+            ChannelInfo.SetKnownGoChannel(asked > 0 ? asked : null);
         }
         catch (DirectApException ex)
         {

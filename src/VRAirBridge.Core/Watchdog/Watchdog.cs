@@ -125,6 +125,7 @@ public sealed class Watchdog : IDisposable
     private string? _beaconNote;
     private bool _beaconRunning;
     private DateTime? _beaconDueAt;
+    private int _beaconMisses;
 
     // 设备
     private sealed class ClientState
@@ -333,7 +334,7 @@ public sealed class Watchdog : IDisposable
                 Raise(NotifyKind.Warning, Loc.T("watchdog.hotspotStoppedUnexpectedly"), Loc.T("watchdog.restartingAutomaticallyS", Backoff(_failures)));
             }
             // 热点从开变为关：上一次的信标结果已过期，清掉（下次开启会重新核对）
-            if (_lastState == HotspotState.On && !on) { _beacon = null; _beaconNote = null; }
+            if (_lastState == HotspotState.On && !on) { _beacon = null; _beaconNote = null; _beaconMisses = 0; }
             // stopped on purpose (in the app or in Windows): make sure ICS sharing and IPv4 forwarding went back off
             if (_lastState == HotspotState.On && !on && !DesiredOn)
             {
@@ -348,7 +349,7 @@ public sealed class Watchdog : IDisposable
             _skipStopCheck = false;
             _onSince ??= now;
             if (_failures > 0 && now - _onSince > TimeSpan.FromSeconds(60)) { _failures = 0; Logger.Debug(Loc.T("watchdog.hotspotHasBeenStable60")); }
-            _beaconDueAt ??= _beacon == null && !_beaconRunning ? now.AddSeconds(8) : null;
+            _beaconDueAt ??= _beacon == null && !_beaconRunning ? now.AddSeconds(BeaconChecker.RetrySeconds(_beaconMisses)) : null;
         }
         else
         {
@@ -357,6 +358,7 @@ public sealed class Watchdog : IDisposable
             _goIpFallbackDone = false;
             _goNoIpSince = null;
             _beaconDueAt = null;
+            _beaconMisses = 0;
             // 热点被别处关掉、也不打算重开：断开钉住用的 D-Link 连接
             if (!DesiredOn && _pin.Active) _pin.Release(Loc.T("watchdog.hotspotStopped"));
         }
@@ -1308,9 +1310,10 @@ public sealed class Watchdog : IDisposable
         _beaconRunning = true;
         try
         {
-            var (res, reason) = await BeaconChecker.CheckAsync(goMac, dongleGuid, ct);
+            var (res, reason) = await BeaconChecker.CheckAsync(goMac, dongleGuid, ct, ChannelInfo.KnownGoChannel);
             _beacon = res;
             _beaconNote = reason;
+            _beaconMisses = res != null ? 0 : _beaconMisses + 1;
             if (res != null)
             {
                 Logger.Write(res.Info.IsFull ? LogLevel.Ok : LogLevel.Warn,
@@ -2110,13 +2113,19 @@ public sealed class Watchdog : IDisposable
     /// Latency test: echo requests to one device on the hotspot (the first one online when none is named). null = no
     /// device to test.
     /// </summary>
-    public async Task<(string Target, LatencyResult Result)?> TestLatencyAsync(string? ip = null, int count = 200, IProgress<int>? progress = null, CancellationToken ct = default)
+    public async Task<(string Target, LatencyResult Result, bool Idle)?> TestLatencyAsync(string? ip = null, int count = 200, IProgress<int>? progress = null, CancellationToken ct = default)
     {
-        ip ??= Status.Clients.FirstOrDefault(c => c.Online && !string.IsNullOrEmpty(c.Ip))?.Ip;
+        var st = Status;
+        ip ??= st.Clients.FirstOrDefault(c => c.Online && !string.IsNullOrEmpty(c.Ip))?.Ip;
         if (ip == null || !System.Net.IPAddress.TryParse(ip, out var addr)) return null;
+        // the traffic on the hotspot adapter during the test tells an idle device from one that is streaming
+        long? before = LatencyProbe.AdapterBytes(st.Go?.Id);
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         var r = await LatencyProbe.RunAsync(addr, count, progress: progress, ct: ct);
-        Logger.Info(Loc.T("latency.log", ip, r.Average.ToString("0.0"), r.Jitter.ToString("0.0"), r.P99.ToString("0.0"), r.Max.ToString("0.0"), r.LossPercent.ToString("0.#")));
-        return (ip, r);
+        bool idle = LatencyProbe.IsIdle(before, LatencyProbe.AdapterBytes(st.Go?.Id), System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalSeconds);
+        Logger.Info(Loc.T("latency.log", ip, r.Average.ToString("0.0"), r.Jitter.ToString("0.0"), r.P99.ToString("0.0"), r.Max.ToString("0.0"), r.LossPercent.ToString("0.#"))
+                    + (idle && r.Any && r.Poor ? " " + Loc.T("ui.perf.latencyIdle") : ""));
+        return (ip, r, idle);
     }
 
     /// <summary>设置“钉住到网络（实验）”。空 = 不钉住（立即断开 D-Link 的钉住连接，热点不动）；否则下次启动热点时生效。</summary>

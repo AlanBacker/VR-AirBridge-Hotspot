@@ -1313,5 +1313,9 @@
  "radar.failed": "Radar channels could not be enabled: {0}",
  "radar.restoring": "Restarting the adapter to restore the region…",
  "direct.gaveUp": "Direct mode could not start. Using Windows Mobile hotspot.",
- "direct.gaveUpTitle": "Using Windows Mobile hotspot"
+ "direct.gaveUpTitle": "Using Windows Mobile hotspot",
+ "channelInfo.channelBlock": "Channel {0} ({1})",
+ "beacon.notSeenOn": "Hotspot not found on channel {0}. Try again later.",
+ "beacon.notSeenRadar": "Hotspot not found on channel {1}. \"{0}\" may not scan this channel.",
+ "ui.perf.latencyIdle": "The device is idle, so the values are high. Test while streaming."
 }

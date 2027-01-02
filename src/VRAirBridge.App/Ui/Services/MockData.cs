@@ -28,7 +28,7 @@ internal static class MockData
     private const string DemoPassword = "demo-pass-2468";
     private const string UplinkSsid = "HomeWiFi-5G";
 
-    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "direct", "channel", "error", "update", "qr", "usbport", "vpn", "perf", "perfrisk", "perfconfirm" };
+    internal static readonly string[] SceneNames = { "start", "stopped", "running", "lanonly", "direct", "channel", "error", "update", "qr", "usbport", "vpn", "perf", "perfrisk", "perfconfirm", "unseen" };
 
     /// <summary>Scenes of the simple view, rendered at its own (small) window size.</summary>
     internal static readonly string[] SimpleSceneNames =
@@ -53,6 +53,7 @@ internal static class MockData
         "perf" => Perf(risk: false),
         "perfrisk" => Perf(risk: true),
         "perfconfirm" => PerfConfirm(),
+        "unseen" => Unseen(),
         "channel" => ChannelPanel(),
         "error" => Error(),
         "update" => Update(),
@@ -223,6 +224,28 @@ internal static class MockData
         });
     }
 
+    /// <summary>
+    /// The hotspot on a radar channel that the PC's other Wi-Fi adapter does not scan: the channel is the one asked for,
+    /// the rest is not known. The latency test ran against an idle device.
+    /// </summary>
+    private static MockScene Unseen()
+    {
+        var p = Perf(risk: true);
+        p.Settings.Channel.Direct = 124;
+        var st = RunningStatus(p.Settings, Clients().Take(1).ToList(), goChannel: 124, pin: null, lanOnly: true, direct: true,
+            unseenNote: BeaconChecker.NotSeenReason("Intel(R) Wi-Fi 6E AX211 160MHz", 124));
+        return p with
+        {
+            Name = "unseen",
+            Status = st,
+            Setup = vm =>
+            {
+                foreach (var sec in vm.Sections) sec.IsExpanded = sec == vm.SecPerf;
+                vm.SetMockLatency(14.3, 19.6, 119.0, 2.5, idle: true);
+            },
+        };
+    }
+
     /// <summary>Switching "Experimental options" on: the question that comes first.</summary>
     private static MockScene PerfConfirm() => Perf(risk: false) with
     {
@@ -336,7 +359,7 @@ internal static class MockData
     }
 
     private static AppStatus RunningStatus(AppSettings s, IReadOnlyList<ClientRow> clients, int goChannel, PinStatus? pin, bool lanOnly,
-        IReadOnlyList<ClientJoinRecord>? joins = null, RxReport? rx = null, bool direct = false)
+        IReadOnlyList<ClientJoinRecord>? joins = null, RxReport? rx = null, bool direct = false, string? unseenNote = null)
     {
         int online = clients.Count(c => c.Online);
         var snap = Snapshot(HotspotState.On, online);
@@ -357,8 +380,10 @@ internal static class MockData
                 "{6A3F0C1E-0000-4000-8000-000000000012}", "02-E0-4C-68-00-01", 23,
                 IPAddress.Parse("192.168.137.1"), IPAddress.Parse("255.255.255.0")),
             GoOnDongle = true,
-            Beacon = new BeaconResult(DemoSsid, "02:e0:4c:68:00:01", new BeaconInfo(goChannel, 5000 + goChannel * 5, 80, "802.11ax", 2),
+            // unseenNote: no scan shows the hotspot, only the channel asked for is known
+            Beacon = unseenNote != null ? null : new BeaconResult(DemoSsid, "02:e0:4c:68:00:01", new BeaconInfo(goChannel, 5000 + goChannel * 5, 80, "802.11ax", 2),
                 -37, Array.Empty<string>(), "Intel(R) Wi-Fi 6E AX211 160MHz", DateTime.Now.AddMinutes(-3)),
+            BeaconNote = unseenNote,
             Dhcp = lanOnly
                 ? new DhcpStatus(DhcpProvider.Ours, Loc.T("dhcp.providedByApp", InternetStrings.DhcpLanOnlyNote), dhcpDetail)
                 : new DhcpStatus(DhcpProvider.Ours, Loc.T("dhcp.providedByApp2"), dhcpDetail),
@@ -369,7 +394,7 @@ internal static class MockData
             Clients = clients,
             Joins = joins ?? Array.Empty<ClientJoinRecord>(),
             Driver = DriverOk(),
-            Channel = Channel(goChannel, uplinkChannel: 36),
+            Channel = unseenNote != null ? Channel(goChannel, uplinkChannel: 36) with { GoWidthMHz = null } : Channel(goChannel, uplinkChannel: 36),
             Pin = pin ?? new PinStatus(PinPhase.Off, null, null, ChannelStrings.PinOff),
             InternetAllowed = !lanOnly,
             Usb = new UsbLink(3, true, true, true),

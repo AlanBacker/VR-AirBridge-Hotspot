@@ -151,10 +151,26 @@ public static class BeaconChecker
     public static List<WlanInterface> EnumInterfaces() => WlanNative.EnumInterfaces();
 
     /// <summary>
+    /// Why a scan did not show the hotspot. On a radar channel the likely reason is the scanning adapter: it leaves out
+    /// the channels its own region does not allow (120–128 in Canada, for one), so the reason names the adapter.
+    /// </summary>
+    public static string NotSeenReason(string scanner, int? knownChannel) =>
+        knownChannel is not int c ? Loc.T("beacon.scanDidnTSeeHotspot")
+        : ChannelInfo.IsDfs(c) ? Loc.T("beacon.notSeenRadar", scanner, c)
+        : Loc.T("beacon.notSeenOn", c);
+
+    /// <summary>
+    /// Seconds until the next automatic check after <paramref name="misses"/> scans in a row without the hotspot. A
+    /// hotspot that has just started may be missed once or twice; one the adapter cannot hear is not worth a scan every
+    /// few seconds.
+    /// </summary>
+    public static int RetrySeconds(int misses) => misses switch { <= 0 => 8, 1 => 20, 2 => 60, _ => 300 };
+
+    /// <summary>
     /// 用 D-Link 以外的无线网卡扫描 GO MAC 对应的信标。没有第二块无线网卡、或扫不到时返回 null 并给出原因。
     /// 扫描结果同时交给 <see cref="ChannelInfo"/>（信道面板）。
     /// </summary>
-    public static async Task<(BeaconResult? result, string? reason)> CheckAsync(string goMac, string? dongleGuid, CancellationToken ct = default)
+    public static async Task<(BeaconResult? result, string? reason)> CheckAsync(string goMac, string? dongleGuid, CancellationToken ct = default, int? knownChannel = null)
     {
         var ifs = EnumInterfaces();
         Guid dg = Guid.Empty;
@@ -175,7 +191,7 @@ public static class BeaconChecker
             hit = all.FirstOrDefault(b => MacUtil.Normalize(b.Bssid) == target);
         }
         try { ChannelInfo.Record(all, scanner.Description, goMac, dongleGuid); } catch (Exception ex) { Logger.Debug(Loc.T("beacon.failedRecordChannelScanResults") + ex.Message); }
-        if (hit == null) return (null, Loc.T("beacon.scanDidnTSeeHotspot"));
+        if (hit == null) return (null, NotSeenReason(scanner.Description, knownChannel));
         var info = BeaconParser.Parse(hit.Ies, hit.FreqKHz);
         var same = all.Where(b => MacUtil.Normalize(b.Bssid) != target && (int)(b.FreqKHz / 1000) == info.FreqMHz)
                       .Select(b => string.IsNullOrEmpty(b.Ssid) ? b.Bssid : b.Ssid)

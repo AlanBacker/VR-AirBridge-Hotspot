@@ -1313,5 +1313,9 @@
  "radar.failed": "未能启用雷达信道：{0}",
  "radar.restoring": "正在重启网卡以恢复地区设置…",
  "direct.gaveUp": "直连模式未能启动，已改用 Windows 移动热点。",
- "direct.gaveUpTitle": "已改用 Windows 移动热点"
+ "direct.gaveUpTitle": "已改用 Windows 移动热点",
+ "channelInfo.channelBlock": "信道 {0}（{1}）",
+ "beacon.notSeenOn": "未扫描到信道 {0} 上的热点，请稍后重试。",
+ "beacon.notSeenRadar": "未扫描到信道 {1} 上的热点。“{0}”可能不扫描此信道。",
+ "ui.perf.latencyIdle": "设备空闲，数值偏高。请在串流时测试。"
 }

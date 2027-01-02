@@ -55,9 +55,9 @@ public sealed record ChannelReport(
     IReadOnlyList<PinCandidate> Candidates,
     string? Error)
 {
-    public string GoText => GoChannel is int c
-        ? Loc.T("channelInfo.channelMhz", c, GoWidthMHz ?? 20, ChannelInfo.BlockOf(c)?.Name ?? Loc.T("channelInfo.not80MhzBlock"))
-        : ChannelStrings.GoUnknown;
+    public string GoText => GoChannel is not int c ? ChannelStrings.GoUnknown
+        : GoWidthMHz is int w ? Loc.T("channelInfo.channelMhz", c, w, ChannelInfo.BlockOf(c)?.Name ?? Loc.T("channelInfo.not80MhzBlock"))
+        : Loc.T("channelInfo.channelBlock", c, ChannelInfo.BlockOf(c)?.Name ?? Loc.T("channelInfo.not80MhzBlock"));   // no scan showed the hotspot: the width is not known
 
     public string OccupancyLine => ChannelInfo.FormatOccupancy(Occupancy, ChannelInfo.DfsUsable);
 
@@ -85,11 +85,29 @@ public static class ChannelInfo
 
     private static readonly object _lock = new();
     private static ChannelReport? _last;
+    private static int? _knownGo;
 
     public static ChannelReport? Last { get { lock (_lock) return _last; } }
     /// <summary>The hotspot may use the offered radar channels (the "radar channels" option): their blocks are listed like the others.</summary>
     public static bool DfsUsable { get; set; }
     public static event Action<ChannelReport>? Updated;
+
+    /// <summary>
+    /// The channel the running hotspot was started on, when the app itself chose it (direct mode with a fixed channel).
+    /// It stands in where no scan shows the hotspot: the scanning adapter does not listen on every channel.
+    /// </summary>
+    public static int? KnownGoChannel { get { lock (_lock) return _knownGo; } }
+
+    public static void SetKnownGoChannel(int? channel)
+    {
+        ChannelReport? rep = null;
+        lock (_lock)
+        {
+            _knownGo = channel is > 0 ? channel : null;
+            if (_knownGo is int k && _last != null && _last.GoChannel == null) rep = _last = _last with { GoChannel = k, GoWidthMHz = null };
+        }
+        if (rep != null) { try { Updated?.Invoke(rep); } catch { } }
+    }
 
     // ================================================================ 纯函数（单元测试）
 
@@ -254,6 +272,7 @@ public static class ChannelInfo
             // 没扫到热点信标时保留上一次的 GO 信道（热点信道不会自己变）
             if (rep.GoChannel == null && _last?.GoChannel != null && rep.Error == null && DateTime.Now - _last.Time < TimeSpan.FromMinutes(30))
                 rep = rep with { GoChannel = _last.GoChannel, GoWidthMHz = _last.GoWidthMHz };
+            if (rep.GoChannel == null && _knownGo is int k) rep = rep with { GoChannel = k, GoWidthMHz = null };
             _last = rep;
         }
         try { Updated?.Invoke(rep); } catch { }
@@ -263,7 +282,11 @@ public static class ChannelInfo
     /// <summary>热点关了 / 重开之后清掉记住的 GO 信道。</summary>
     public static void ForgetGoChannel()
     {
-        lock (_lock) if (_last != null) _last = _last with { GoChannel = null, GoWidthMHz = null };
+        lock (_lock)
+        {
+            _knownGo = null;
+            if (_last != null) _last = _last with { GoChannel = null, GoWidthMHz = null };
+        }
     }
 
     /// <summary>非 D-Link 网卡当前连接的 SSID 和信道（电脑自己的 Wi-Fi）。</summary>

@@ -13,6 +13,8 @@ namespace VRAirBridge.Core.Net;
 public sealed record LatencyResult(int Sent, int Lost, double Average, double Jitter, double P99, double Max)
 {
     public bool Any => Sent > Lost;
+    /// <summary>Lost answers or a slow one: shown as a warning.</summary>
+    public bool Poor => Lost > 0 || Max >= 50;
     public double LossPercent => Sent == 0 ? 0 : 100.0 * Lost / Sent;
 
     /// <summary>The numbers of a series of round trips (null = no answer), in the order they were sent.</summary>
@@ -35,6 +37,33 @@ public sealed record LatencyResult(int Sent, int Lost, double Average, double Ji
 /// </summary>
 public static class LatencyProbe
 {
+    /// <summary>Below this much traffic on the hotspot adapter (bits per second, both directions) the device counts as idle.</summary>
+    public const double IdleBitsPerSecond = 1_000_000;
+
+    /// <summary>
+    /// The device was idle during the test. An idle device lets its Wi-Fi sleep between the hotspot's beacons, so its
+    /// answers come tens of milliseconds late and some not in time: the numbers say little about streaming. Counters
+    /// that cannot be read = not known to be idle.
+    /// </summary>
+    public static bool IsIdle(long? bytesBefore, long? bytesAfter, double seconds) =>
+        bytesBefore is long a && bytesAfter is long b && b >= a && seconds > 0 && (b - a) * 8 / seconds < IdleBitsPerSecond;
+
+    /// <summary>Bytes sent and received so far on one adapter (by its id, the GUID in braces); null when it cannot be read.</summary>
+    public static long? AdapterBytes(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        try
+        {
+            var ni = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => string.Equals(n.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (ni == null) return null;
+            var st = ni.GetIPStatistics();
+            return st.BytesSent + st.BytesReceived;
+        }
+        catch (NetworkInformationException) { return null; }
+        catch (InvalidOperationException) { return null; }
+        catch (NotSupportedException) { return null; }
+    }
+
     public static async Task<LatencyResult> RunAsync(IPAddress target, int count = 200, int intervalMs = 50, int timeoutMs = 500,
         IProgress<int>? progress = null, CancellationToken ct = default)
     {

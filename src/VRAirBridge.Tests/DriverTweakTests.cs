@@ -452,6 +452,31 @@ public class DriverTweakTests
     }
 
     [Fact]
+    public void Latency_Poor_IsALostAnswerOrASlowOne()
+    {
+        Assert.False(LatencyResult.From(new double?[] { 2, 3, 49 }).Poor);
+        Assert.True(LatencyResult.From(new double?[] { 2, 3, 50 }).Poor);
+        Assert.True(LatencyResult.From(new double?[] { 2, null, 3 }).Poor);
+    }
+
+    [Fact]
+    public void Latency_Idle_IsLittleTrafficOnTheHotspotAdapter()
+    {
+        // 10 seconds: 1 Mbit/s is 1 250 000 bytes
+        Assert.True(LatencyProbe.IsIdle(1_000, 1_000 + 600, 10));            // a few pings
+        Assert.True(LatencyProbe.IsIdle(0, 1_249_999, 10));
+        Assert.False(LatencyProbe.IsIdle(0, 1_250_000, 10));
+        Assert.False(LatencyProbe.IsIdle(0, 80_000_000, 10));                // streaming
+        // counters not readable, or reset in between: not known to be idle
+        Assert.False(LatencyProbe.IsIdle(null, 500, 10));
+        Assert.False(LatencyProbe.IsIdle(500, null, 10));
+        Assert.False(LatencyProbe.IsIdle(9_000, 100, 10));
+        Assert.False(LatencyProbe.IsIdle(0, 100, 0));
+        Assert.Null(LatencyProbe.AdapterBytes(null));
+        Assert.Null(LatencyProbe.AdapterBytes("{00000000-0000-0000-0000-000000000000}"));
+    }
+
+    [Fact]
     public void Latency_P99_IgnoresTheOneOutlierInTwoHundred()
     {
         var samples = Enumerable.Repeat<double?>(2, 199).Append(80).ToList();
